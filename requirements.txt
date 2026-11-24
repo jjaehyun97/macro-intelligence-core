@@ -1,0 +1,9 @@
+requests>=2.31
+PyYAML>=6.0
+fastapi>=0.110
+uvicorn>=0.29
+pypdf>=4.0
+python-dotenv>=1.0
+# 테스트
+pytest>=8.0
+httpx>=0.27

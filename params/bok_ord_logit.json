@@ -1,0 +1,20 @@
+{
+ "theta_cut": -2.177558,
+ "theta_hold": 4.474834,
+ "beta": 10.402191,
+ "temperature": 1.0411,
+ "l2": 0.5,
+ "n": 47,
+ "model_version": "ord_logit@loo-n47",
+ "rules_version": "rules@v1",
+ "weights": {
+  "inflation": 0.25,
+  "growth": 0.15,
+  "labor": 0.15,
+  "financial": 0.2,
+  "global": 0.1,
+  "centralbank": 0.15
+ },
+ "fitted_at": "2026-11-24T23:14:12Z",
+ "period": "2021-01-15 ~ 2026-10-22"
+}

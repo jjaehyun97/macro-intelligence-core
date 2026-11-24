@@ -1,0 +1,46 @@
+{
+  "name": "Macro Intelligence - daily run",
+  "nodes": [
+    {
+      "id": "schedule",
+      "name": "매일 07:00 KST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": { "rule": { "interval": [{ "field": "cronExpression", "expression": "0 7 * * *" }] } }
+    },
+    {
+      "id": "run",
+      "name": "수집·예측 실행",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [260, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.MACRO_API_BASE }}/v1/hooks/run",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": { "timeout": 600000 }
+      }
+    },
+    {
+      "id": "has_alerts",
+      "name": "조기경보 있음?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [520, 0],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            { "leftValue": "={{ $json.alerts.length }}", "rightValue": 0, "operator": { "type": "number", "operation": "gt" } }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "매일 07:00 KST": { "main": [[{ "node": "수집·예측 실행", "type": "main", "index": 0 }]] },
+    "수집·예측 실행": { "main": [[{ "node": "조기경보 있음?", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "timezone": "Asia/Seoul" }
+}

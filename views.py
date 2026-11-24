@@ -1,0 +1,235 @@
+"""API 응답 조립 (tasks 8.1~8.3, 9.1). 저장된 예측·관측값을 화면이 쓰는 모양으로 바꾼다.
+
+여기서는 LLM 을 부르지 않는다. 숫자는 전부 저장소에서 읽은 값이거나 그 값의 결정론 변환이다.
+모형이 직접 예측하지 않는 항목(다음 회의 이후의 기간별 확률, 시나리오별 금리 경로)은
+가정을 method 필드에 적어 화면이 "가정에 따른 값"으로 표시할 수 있게 한다.
+"""
+from __future__ import annotations
+
+import json
+from itertools import product
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from . import catalog, forecast, meetings
+from .agents import AGENT_ROLES
+from .store import ObservationStore
+
+DISCLAIMERS = [
+    "본 정보는 투자 권유가 아니며, 투자 판단과 그 결과의 책임은 이용자에게 있습니다.",
+    "확률은 통계 모형의 추정치이며 실제 결과와 다를 수 있습니다.",
+    "AI 가 생성한 설명이 포함되어 있습니다.",
+    "지표는 발표 기관의 수정에 따라 바뀔 수 있습니다.",
+    "과거 성과가 미래 결과를 보장하지 않습니다.",
+]
+AGENT_NAMES = {"inflation": "물가", "growth": "성장", "labor": "고용", "financial": "금융환경",
+               "global": "대외·지정학", "centralbank": "중앙은행"}
+HORIZON_MEETINGS = {"1M": 1, "3M": 2, "6M": 4, "12M": 8}       # 금통위는 연 8회
+SCENARIO_META = {
+    "BASE": ("Base", "동결 지속", [0] * 12),
+    "HAWKISH": ("Hawkish", "추가 인상", [25, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0, 0]),
+    "DOVISH": ("Dovish", "인하 전환", [-25, 0, 0, -25, 0, 0, 0, 0, 0, 0, 0, 0]),
+    "CRISIS": ("Crisis", "금융 불안", [-50, 0, -25, 0, 0, -25, 0, 0, 0, 0, 0, 0]),
+}
+
+
+def to_pct(values: Mapping[str, float]) -> dict[str, int]:
+    """확률(합 1) -> 정수 %(합 100). 최대 잔여법으로 반올림 오차를 없앤다."""
+    total = sum(values.values())
+    if total <= 0:
+        raise ValueError("확률 합이 0 이하다")
+    raw = {k: v / total * 100 for k, v in values.items()}
+    out = {k: int(v) for k, v in raw.items()}
+    for k in sorted(raw, key=lambda k: raw[k] - out[k], reverse=True)[: 100 - sum(out.values())]:
+        out[k] += 1
+    return out
+
+
+def horizon_probs(probs: Mapping[str, float], n_meetings: int) -> dict[str, float]:
+    """n 회 회의 뒤 기준금리가 지금보다 높을/같을/낮을 확률.
+
+    가정: 회의마다 독립이고 확률이 같다. 모형이 직접 예측하는 것은 다음 회의(n=1)뿐이다."""
+    if n_meetings < 1:
+        raise ValueError("n_meetings 는 1 이상")
+    dist = {0: 1.0}
+    for _ in range(n_meetings):
+        nxt: dict[int, float] = {}
+        for (net, p), (step, q) in product(dist.items(), ((-1, probs["cut"]), (0, probs["hold"]), (1, probs["hike"]))):
+            nxt[net + step] = nxt.get(net + step, 0.0) + p * q
+        dist = nxt
+    return {"hike": sum(p for n, p in dist.items() if n > 0), "hold": dist.get(0, 0.0),
+            "cut": sum(p for n, p in dist.items() if n < 0)}
+
+
+def rate_path(current: float, steps_bp: Sequence[int]) -> list[float]:
+    path, rate = [round(current, 2)], current
+    for bp in steps_bp:
+        rate = max(0.0, rate + bp / 100)
+        path.append(round(rate, 2))
+    return path
+
+
+def _fmt(value: float, unit: str) -> str:
+    text = f"{value:,.2f}".rstrip("0").rstrip(".") if abs(value) < 1000 else f"{value:,.1f}"
+    return f"{text}{unit}" if unit in ("%", "%p", "σ", "p") else f"{text} {unit}"
+
+
+def _series(obs: ObservationStore, indicator: str, as_of: str, n: int = 12) -> list[float]:
+    cat = catalog.load()
+    if indicator not in cat:
+        return []
+    rows = obs.get_as_of(indicator, as_of)
+    if cat[indicator].cycle == "D":
+        rows = rows[-n * 21::21] if len(rows) > n * 21 else rows[:: max(1, len(rows) // n)]
+    return [r["value"] for r in rows[-n:]]
+
+
+def agent_cards(record: Mapping[str, Any], obs: Optional[ObservationStore] = None) -> list[dict[str, Any]]:
+    feats = record["inputs"]["features"]
+    cards = []
+    for sig in record["agent_signals"]:
+        a = sig["agent"]
+        by_base: dict[str, dict[str, Any]] = {}
+        for f in feats.get(a, []):
+            base, _, kind = f["id"].partition(".")
+            item = by_base.setdefault(base, {"id": base, "name": f["label"], "value": _fmt(f["value"], f["unit"]),
+                                             "change": "", "as_of": f["as_of"], "details": []})
+            item["details"].append({"id": f["id"], "label": f["label"], "value": f["value"], "unit": f["unit"]})
+            if kind.startswith("z_"):
+                item["zscore"] = f["value"]
+            elif kind.startswith(("chg", "mom", "yoy_chg")) and not item["change"]:
+                item["change"] = f"{f['value']:+g}{f['unit']}"
+        for base, item in by_base.items():
+            item["series"] = _series(obs, base, record["inputs_vintage"]) if obs else []
+        cards.append({
+            "id": a, "name": AGENT_NAMES[a], "role": AGENT_ROLES[a].split(". ")[0],
+            "abstain": bool(sig["abstain"]), "source": sig.get("source"),
+            "direction": sig.get("direction", "NEUTRAL"), "strength": sig.get("strength", 0.0),
+            "confidence": 0.0 if sig["abstain"] else round(max(0.0, 1.0 - sig.get("dispersion", 0.0)), 2),
+            "trend": sig.get("trend", "STABLE"), "weight": forecast.DEFAULT_WEIGHTS[a],
+            "summary": sig.get("rationale") or "입력 지표가 없어 판단을 보류했습니다.",
+            "keyDrivers": sig.get("key_drivers", []), "warnings": sig.get("warnings", []),
+            "indicators": list(by_base.values()),
+        })
+    return cards
+
+
+def bok_target(record: Mapping[str, Any], week_ago: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    feats = {f["id"]: f for f in record["inputs"]["features"].get("centralbank", [])}
+    rate = feats.get("KR_BASE_RATE.level", {}).get("value")
+    probs = record["probs"]
+    horizons = {}
+    for h, n in HORIZON_MEETINGS.items():
+        hp = to_pct(horizon_probs(probs, n))
+        horizons[h] = {"up": hp["hike"], "hold": hp["hold"], "down": hp["cut"]}
+    top = max(probs, key=lambda k: probs[k])
+    ko = {"cut": "인하", "hold": "동결", "hike": "인상"}
+    delta = None
+    if week_ago and week_ago.get("meeting_date") == record.get("meeting_date"):
+        delta = round((probs[top] - week_ago["probs"][top]) * 100, 1)
+    signal = "warning" if record["crisis_prob"] >= 0.2 else "watch" if probs["hold"] < 0.6 else "stable"
+    return {
+        "id": "BOK", "name": "한국은행 기준금리", "current": None if rate is None else f"{rate:.2f}%", "currentRate": rate,
+        "currentNote": f"다음 회의 {record['meeting_date']}" if record.get("meeting_date") else "다음 회의 일정 미확보",
+        "labels": {"up": "인상", "hold": "동결", "down": "인하"}, "shortLabels": {"up": "인상", "hold": "동결", "down": "인하"},
+        "horizons": horizons,
+        "horizonMethod": "1M 은 다음 회의에 대한 모형 확률. 3M·6M·12M 은 회의마다 같은 확률이 독립으로 반복된다는 가정의 누적값",
+        "confidence": record["signal_quality"],
+        "weeklyChange": {"label": ko[top], "deltaPp": delta},
+        "signal": signal,
+        "headline": f"다음 회의 {ko[top]} 확률 {to_pct(probs)[top]}% (압력 지수 {record['pressure_index']:+.2f})",
+        "outcomeRule": "회의 전날과 다음 날의 ECOS 기준금리 값을 비교해 인하·동결·인상으로 판정",
+    }
+
+
+def scenarios(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    feats = {f["id"]: f for f in record["inputs"]["features"].get("centralbank", [])}
+    rate = feats.get("KR_BASE_RATE.level", {}).get("value") or 0.0
+    pct = to_pct(record["scenarios"])
+    drivers = {s["agent"]: s for s in record["agent_signals"] if not s["abstain"]}
+    hawk = [AGENT_NAMES[a] for a, s in drivers.items() if s["direction"] == "HAWKISH"]
+    dove = [AGENT_NAMES[a] for a, s in drivers.items() if s["direction"] == "DOVISH"]
+    notes = {
+        "BASE": "기준금리가 현 수준에서 유지되는 경로",
+        "HAWKISH": "긴축 압력 요인: " + (", ".join(hawk) if hawk else "현재 뚜렷한 요인 없음"),
+        "DOVISH": "완화 압력 요인: " + (", ".join(dove) if dove else "현재 뚜렷한 요인 없음"),
+        "CRISIS": "Crisis 조건 충족: " + (", ".join(k for k, v in record["crisis_conditions"].items() if v) or "없음"),
+    }
+    return [{"id": sid, "name": name, "ko": ko, "prob": pct[sid], "summary": notes[sid], "triggers": [],
+             "ratePath": rate_path(rate, steps), "pathMethod": "illustrative(시나리오 정의에 따른 예시 경로, 모형 예측 아님)"}
+            for sid, (name, ko, steps) in SCENARIO_META.items()]
+
+
+def backtest_view(report: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """백테스트 JSON -> 신뢰도 검증 화면 모양."""
+    if not report:
+        return None
+    kind = {"ours": "ours", "baseline": "baseline", "reference": "baseline"}
+    return {
+        "period": report["period"], "evaluations": report["evaluations"], "classCounts": report["class_counts"],
+        "rps": report["models"][0]["rps"], "bss": report["bss_vs_b1"]["value"], "ece": report["ece"],
+        "skill": {k: report[k] for k in ("rpss_vs_b1", "rpss_vs_b2", "bss_vs_b1", "bss_vs_b2")},
+        "models": [{"name": m["name"], "brier": m["brier"], "rps": m["rps"], "accuracy": m["accuracy"],
+                    "kind": kind.get(m["kind"], "baseline")} for m in report["models"]],
+        "calibration": [{"bin": c["bin"], "predicted": c["predicted"], "observed": c["observed"], "count": c["count"]}
+                        for c in report["calibration"]],
+        "history": [{"label": h["meeting_date"], "actual": {"cut": "down", "hold": "hold", "hike": "up"}[h["actual"]],
+                     "probs": dict(zip(("down", "hold", "up"), (lambda p: (p["cut"], p["hold"], p["hike"]))(to_pct(h["probs"]))))}
+                    for h in report["history"]],
+        "llmUsed": report.get("llm_used", False), "caveats": report.get("caveats", []),
+        "generatedAt": report.get("generated_at"),
+    }
+
+
+def load_backtest(path: Path) -> Optional[dict[str, Any]]:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def meeting_history(obs: ObservationStore, docs: meetings.DocStore, as_of: str) -> list[dict[str, Any]]:
+    rates = obs.get_as_of("KR_BASE_RATE", as_of)
+    out = []
+    for m in docs.meetings(end=as_of):
+        res = meetings.outcome(rates, m["meeting_date"])
+        out.append({"meeting_date": m["meeting_date"], "statement_url": m["statement_url"],
+                    "outcome": res and {k: res[k] for k in ("label", "change_bp", "rate_after")}})
+    return out
+
+
+def indicator_list(obs: ObservationStore, as_of: str, agent: Optional[str] = None) -> list[dict[str, Any]]:
+    out = []
+    for ind in catalog.load().values():
+        if agent and ind.agent != agent:
+            continue
+        rows = obs.get_as_of(ind.id, as_of) if ind.active else []
+        last = rows[-1] if rows else None
+        out.append({"id": ind.id, "name": ind.name, "source": ind.source, "cycle": ind.cycle, "unit": ind.unit,
+                    "agent": ind.agent, "status": ind.status if ind.active and last else ("planned" if not ind.active else "missing"),
+                    "period": last and last["period"], "value": last and last["value"], "vintage": last and last["vintage"],
+                    "revised_fallback": bool(last and last["source"].endswith(":revised_fallback")), "terms": ind.terms})
+    return out
+
+
+def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = None, week_ago: Optional[Mapping[str, Any]] = None,
+              alerts: Sequence[Mapping[str, Any]] = (), backtest: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """웹 화면이 한 번에 받는 묶음(대시보드·근거 탐색·시나리오·시뮬레이터·신뢰도 검증)."""
+    pct = to_pct(record["probs"])
+    return {
+        "asOf": {"generatedAt": record["created_at"], "vintage": record["inputs_vintage"], "runId": record["run_id"]},
+        "dataSource": record.get("data_source", "live"), "country": "KR",
+        "forecast": {"forecastId": record["forecast_id"], "meetingDate": record["meeting_date"],
+                     "probs": {"up": pct["hike"], "hold": pct["hold"], "down": pct["cut"]},
+                     "crisisProb": record["crisis_prob"], "crisisConditions": record["crisis_conditions"],
+                     "pressureIndex": record["pressure_index"], "signalQuality": record["signal_quality"],
+                     "modelVersion": record["model_version"], "signalSource": record.get("signal_source"),
+                     "llmModel": record.get("llm_model"), "payloadHash": record["payload_hash"],
+                     "inputsHash": record["inputs_hash"], "warnings": record["warnings"]},
+        "targets": [bok_target(record, week_ago)],
+        "agents": agent_cards(record, obs),
+        "scenarios": scenarios(record),
+        "alerts": list(alerts),
+        "backtest": backtest_view(backtest),
+        "disclaimers": DISCLAIMERS,
+    }
