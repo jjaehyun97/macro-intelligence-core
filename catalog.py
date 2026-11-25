@@ -13,8 +13,9 @@ from typing import Any, Optional
 import yaml
 
 PATH = Path(__file__).with_name("catalog.yaml")
-SOURCES = ("ecos", "fred", "upbit", "coinbase")
-CYCLES = ("D", "M", "Q")
+SOURCES = ("ecos", "fred", "upbit", "coinbase", "bis", "ecb", "oecd", "eurostat", "worldbank", "bls", "treasury",
+           "binance", "coingecko", "gdelt", "bcb", "ibge")
+CYCLES = ("D", "M", "Q", "A")
 AGENTS = ("inflation", "growth", "labor", "financial", "global", "centralbank", "market", "household")
 STATUSES = ("active", "planned")
 

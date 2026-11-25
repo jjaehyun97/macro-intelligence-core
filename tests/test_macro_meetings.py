@@ -135,3 +135,40 @@ def test_sync_skips_future_and_existing_and_survives_failures(store, monkeypatch
 def test_pdf_text_rejects_non_pdf():
     with pytest.raises(m.MeetingError):
         m.pdf_text(b"<html>not pdf</html>")
+
+
+RSS = """﻿<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><title>FRB</title>
+<item><title>Federal Reserve issues FOMC statement</title>
+<link><![CDATA[https://www.federalreserve.gov/newsevents/pressreleases/monetary20261104a.htm]]></link>
+<description><![CDATA[<p>The Committee decided to maintain 3.50 percent.</p>]]></description>
+<pubDate>Wed, 04 Nov 2026 19:00:00 GMT</pubDate></item>
+<item><title>Other site</title><link>https://evil.example.com/a.htm</link><pubDate>Wed, 04 Nov 2026 19:00:00 GMT</pubDate></item>
+<item><title>No date</title><link>https://www.federalreserve.gov/x.htm</link><pubDate>soon</pubDate></item>
+</channel></rss>"""
+
+
+class _Rss:
+    status_code = 200
+    content = RSS.encode("utf-8")           # 실제 서버처럼 BOM 이 붙은 바이트
+    text = content.decode("iso-8859-1")     # requests 가 인코딩을 잘못 추정한 결과
+
+
+def test_parse_fed_rss_keeps_only_valid_fed_items():
+    out = m.parse_fed_rss(RSS)
+    assert [(d["doc_id"], d["doc_date"]) for d in out] == [("FED_PRESS_monetary20261104a", "2026-11-04")]
+    assert "<p>" not in out[0]["body"] and "3.50 percent" in out[0]["body"]
+    with pytest.raises(m.MeetingError):
+        m.parse_fed_rss("<rss><channel>")
+
+
+def test_sync_fed_press_is_idempotent_and_separate_from_bok(store):
+    def get(url, **kw):
+        return _Rss()
+    assert m.sync_fed_press(store, http=get) == {"documents": 1, "failed": 0}
+    assert m.sync_fed_press(store, http=get) == {"documents": 0, "failed": 0}
+    assert store.latest_before("2026-12-01") == []
+    assert len(store.latest_before("2026-12-01", kind="fed_press")) == 1
+
+    def down(url, **kw):
+        raise requests.ConnectionError()
+    assert m.sync_fed_press(store, http=down) == {"documents": 0, "failed": 1}

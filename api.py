@@ -7,6 +7,7 @@
 - MACRO_CORS_ORIGINS    : 허용할 웹 출처(쉼표 구분). 없으면 CORS 헤더를 내지 않는다
 - MACRO_WEBHOOK_SECRET  : n8n 등이 파이프라인을 깨울 때 쓰는 공유 시크릿. 없으면 실행 훅은 503
 - MACRO_RATE_LIMIT      : IP 당 분당 요청 수(기본 120). 운영에서는 Nginx limit_req 와 함께 쓴다
+- MACRO_ASK_RATE_LIMIT  : `/v1/ask` 의 IP 당 분당 요청 수(기본 10)
 
 보안: 모든 조회는 매개변수 바인딩을 쓰고, 식별자는 카탈로그·형식 검사로 제한한다.
 오류 응답에는 내부 경로·예외 메시지를 넣지 않는다.
@@ -25,8 +26,9 @@ from typing import Any, Callable, Optional
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
-from . import catalog, integrations, meetings, pipeline, views
+from . import catalog, integrations, meetings, pipeline, report, views
 from .store import ObservationStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,14 +56,19 @@ class RateLimiter:
             return count + 1 <= self.per_minute
 
 
+class AskBody(BaseModel):
+    question: str = Field(..., min_length=1, max_length=report.MAX_QUESTION)
+
+
 def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[str | Path] = None,
                webhook_secret: Optional[str] = None, rate_limit: Optional[int] = None,
-               cors_origins: Optional[list[str]] = None, runner: Optional[Callable[[], dict[str, Any]]] = None,
+               ask_rate_limit: Optional[int] = None, cors_origins: Optional[list[str]] = None, runner: Optional[Callable[[], dict[str, Any]]] = None,
                today: Callable[[], str] = lambda: datetime.now(KST).date().isoformat()) -> FastAPI:
     db = Path(db_path or os.getenv("MACRO_DB_PATH") or ROOT / "data" / "macro.sqlite3")
     bt_path = Path(backtest_path or ROOT / "data" / "backtest" / "backtest_BOK.json")
     secret = (webhook_secret if webhook_secret is not None else os.getenv("MACRO_WEBHOOK_SECRET", "")).strip()
     limiter = RateLimiter(rate_limit or int(os.getenv("MACRO_RATE_LIMIT", "120")))
+    ask_limiter = RateLimiter(ask_rate_limit or int(os.getenv("MACRO_ASK_RATE_LIMIT", "10")))
     origins = cors_origins if cors_origins is not None else [
         o.strip() for o in os.getenv("MACRO_CORS_ORIGINS", "").split(",") if o.strip()]
 
@@ -183,6 +190,26 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         rec = latest()
         out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
                               backtest=views.load_backtest(bt_path))
+        return {**out, "stale": stale(rec)}
+
+    @app.get("/v1/reports/latest")
+    def report_latest() -> dict[str, Any]:
+        """최신 예측의 리포트(결정론적 본문 + 출력 검증 결과 + 면책 고지)."""
+        rec = latest()
+        return {**report.build_report(rec, backtest=views.backtest_view(views.load_backtest(bt_path))), "stale": stale(rec)}
+
+    @app.post("/v1/ask")
+    def ask(body: AskBody, request: Request) -> dict[str, Any]:
+        """근거 기반 질의응답. LLM 을 부르지 않으므로 비용이 들지 않지만, 남용을 막으려 별도 한도를 둔다."""
+        client = request.client.host if request.client else "unknown"
+        if not ask_limiter.allow(client):
+            raise HTTPException(429, detail={"error": "rate_limited", "message": "질문이 너무 많습니다. 잠시 후 다시 시도하세요."})
+        rec = latest()
+        try:
+            out = report.answer(body.question, rec, backtest=views.backtest_view(views.load_backtest(bt_path)),
+                                search=lambda q: docs().search(q, as_of=rec["inputs_vintage"], limit=3))
+        except ValueError:
+            raise HTTPException(422, detail={"error": "bad_question", "message": "질문 형식이 올바르지 않습니다."}) from None
         return {**out, "stale": stale(rec)}
 
     @app.post("/v1/hooks/run")

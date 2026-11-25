@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import io
 import re
@@ -20,7 +21,9 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
+from email.utils import parsedate_to_datetime
 from urllib.parse import unquote
+from xml.etree import ElementTree
 
 import requests
 
@@ -29,6 +32,9 @@ LIST_URL = BOK + "/portal/singl/crncyPolicyDrcMtg/listYear.do?mtgSe=A&menuNo=200
 UA = {"User-Agent": "macro-intelligence/0.1"}
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "macro.sqlite3"
 MAX_PDF_BYTES = 20_000_000
+FED = "https://www.federalreserve.gov"
+FED_RSS = FED + "/feeds/press_monetary.xml"
+MAX_RSS_BODY = 4000
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meetings (
@@ -228,8 +234,50 @@ def sync(store: DocStore, years: Sequence[int], *, http: Callable[..., Any] = re
     return stats
 
 
+def parse_fed_rss(xml: str | bytes) -> list[dict[str, str]]:
+    """연준 통화정책 보도자료 RSS -> [{doc_id, doc_date, title, source_url, body}]. 형식이 다른 항목은 버린다."""
+    try:
+        raw = xml.encode("utf-8") if isinstance(xml, str) else xml
+        root = ElementTree.fromstring(raw.removeprefix(codecs.BOM_UTF8))  # 서버가 BOM 을 붙여 보낸다
+    except ElementTree.ParseError as e:
+        raise MeetingError("RSS 파싱 실패") from e
+    out = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        try:
+            day = parsedate_to_datetime(item.findtext("pubDate") or "").astimezone(timezone.utc).date().isoformat()
+        except (TypeError, ValueError):
+            continue
+        if not title or not link.startswith(FED + "/"):
+            continue
+        desc = re.sub(r"<[^>]+>", " ", item.findtext("description") or "").strip()
+        slug = re.sub(r"[^A-Za-z0-9]", "", link.rsplit("/", 1)[-1].split(".")[0])[:40] or day.replace("-", "")
+        out.append({"doc_id": "FED_PRESS_" + slug, "doc_date": day, "title": title[:300], "source_url": link,
+                    "body": (title + "\n" + desc).strip()[:MAX_RSS_BODY]})
+    return out
+
+
+def sync_fed_press(store: DocStore, *, http: Callable[..., Any] = requests.get,
+                   log: Callable[[str], None] = lambda s: None) -> dict[str, int]:
+    """연준 보도자료(제목·요약)를 documents 에 kind='fed_press' 로 쌓는다. RSS 는 최근 항목만 준다."""
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stats = {"documents": 0, "failed": 0}
+    try:
+        items = parse_fed_rss(_get(FED_RSS, http).content)  # .text 는 인코딩을 잘못 추정한다
+    except MeetingError as e:
+        log(f"FAIL fed_press: {e}")
+        return {"documents": 0, "failed": 1}
+    for it in items:
+        if store.add_document(kind="fed_press", retrieved_at=stamp, **it):
+            stats["documents"] += 1
+            log(f"ok   {it['doc_id']} {it['doc_date']}")
+    return stats
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="금통위 일정·의결문 수집")
+    ap.add_argument("--fed", action="store_true", help="연준 보도자료 RSS 도 함께 저장한다")
     ap.add_argument("--from", dest="start", type=int, default=2021)
     ap.add_argument("--to", dest="end", type=int, default=None)
     ap.add_argument("--db", default=str(DB_PATH))
@@ -238,6 +286,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     end = args.end or datetime.now(timezone(timedelta(hours=9))).year
     stats = sync(DocStore(args.db), range(args.start, end + 1), log=lambda s: print(s, flush=True))
+    if args.fed:
+        stats["fed_press"] = sync_fed_press(DocStore(args.db), log=lambda s: print(s, flush=True))["documents"]
     print(f"완료: {stats}")
     return 0
 

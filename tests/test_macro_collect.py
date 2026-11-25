@@ -151,6 +151,7 @@ def test_run_continues_after_one_failure(store):
     assert not res["KR_CPI"]["ok"] and "HTTP 500" in res["KR_CPI"]["error"]
     assert res["KR_BASE_RATE"]["ok"] and res["KR_BASE_RATE"]["added"] == 1
     assert res["VIX"]["error"] == "데이터 없음"
+    assert not res["POLICY_RATE_JP"]["ok"] and res["POLICY_RATE_JP"]["error"] == "수집기 없음: bis"
 
 
 def test_run_only_filter(store):

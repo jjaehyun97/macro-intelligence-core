@@ -22,18 +22,20 @@ from typing import Any, Callable, Iterator, Optional
 
 import requests
 
-from . import catalog, ingest, integrations
+from . import catalog, extsources, ingest, integrations
 from .catalog import Indicator
 from .store import ObservationStore
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "macro.sqlite3"
 KEYED_CHUNK = 900          # 인증키 사용 시 요청당 행 수 여유
-RECENT = {"D": 14, "M": 150, "Q": 400}   # 일일 실행 때 다시 보는 구간(일)
+RECENT = {"D": 14, "M": 150, "Q": 400, "A": 1100}   # 일일 실행 때 다시 보는 구간(일)
 Fetch = Callable[[Indicator, date, date], list[dict[str, Any]]]
 
 
-# ── period 표기: D=YYYY-MM-DD, M=YYYY-MM, Q=YYYYQn
+# ── period 표기: D=YYYY-MM-DD, M=YYYY-MM, Q=YYYYQn, A=YYYY
 def period_end(period: str) -> date:
+    if len(period) == 4:
+        return date(int(period), 12, 31)
     if "Q" in period:
         y, q = int(period[:4]), int(period[5])
         return date(y, q * 3, calendar.monthrange(y, q * 3)[1])
@@ -121,7 +123,8 @@ def fetch_coinbase(ind: Indicator, start: date, end: date, *, http: Callable[...
     return sorted((r for r in rows if start.isoformat() <= r["period"] <= end.isoformat()), key=lambda r: r["period"])
 
 
-FETCHERS: dict[str, Fetch] = {"ecos": fetch_ecos, "fred": fetch_fred, "upbit": fetch_upbit, "coinbase": fetch_coinbase}
+FETCHERS: dict[str, Fetch] = {"ecos": fetch_ecos, "fred": fetch_fred, "upbit": fetch_upbit, "coinbase": fetch_coinbase,
+                              **extsources.FETCHERS}
 
 
 def vintage_for(ind: Indicator, period: str, today: date, *, backfill: bool) -> tuple[str, bool]:
@@ -135,17 +138,18 @@ def vintage_for(ind: Indicator, period: str, today: date, *, backfill: bool) -> 
 def collect_one(store: ObservationStore, ind: Indicator, start: date, today: date, *, backfill: bool,
                 fetchers: Optional[dict[str, Fetch]] = None, now: Optional[datetime] = None) -> dict[str, Any]:
     """지표 하나 수집. 예외를 올리지 않고 요약을 돌려준다."""
-    fetch = (fetchers or FETCHERS)[ind.source]
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        rows = fetch(ind, start, today)
+        rows = (fetchers or FETCHERS)[ind.source](ind, start, today)
+    except KeyError:
+        return {"id": ind.id, "ok": False, "added": 0, "rows": 0, "last": None, "error": f"수집기 없음: {ind.source}"}
     except Exception as e:  # 한 지표의 실패가 전체를 멈추지 않게 한다
         return {"id": ind.id, "ok": False, "added": 0, "rows": 0, "last": None,
                 "error": str(e) if isinstance(e, ingest.IngestError) else type(e).__name__}
     added = 0
     for r in rows:
-        if ind.cycle == "D" and ind.source in ("upbit", "coinbase") and r["period"] >= today.isoformat():
-            continue  # 진행 중인 일봉은 값이 계속 바뀐다
+        if ind.cycle == "D" and ind.source in ("upbit", "coinbase", "binance", "gdelt") and r["period"] >= today.isoformat():
+            continue  # 진행 중인 일봉·당일 기사 집계는 값이 계속 바뀐다
         vintage, fallback = vintage_for(ind, r["period"], today, backfill=backfill)
         try:
             added += store.add({"indicator": ind.id, "period": r["period"], "vintage": vintage, "value": r["value"],
@@ -188,7 +192,7 @@ def check(today: date, *, fetchers: Optional[dict[str, Fetch]] = None,
         if not ind.active:
             res = {"id": ind.id, "ok": False, "rows": 0, "last": None, "value": None, "error": "planned(소스 미확보)"}
         else:
-            span = {"D": 9, "M": 240, "Q": 500}[ind.cycle]
+            span = {"D": 9, "M": 240, "Q": 500, "A": 1500}[ind.cycle]
             try:
                 rows = (fetchers or FETCHERS)[ind.source](ind, today - timedelta(days=span), today)
                 res = {"id": ind.id, "ok": bool(rows), "rows": len(rows), "last": rows[-1]["period"] if rows else None,

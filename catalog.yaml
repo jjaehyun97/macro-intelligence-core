@@ -1,5 +1,6 @@
 # 지표 카탈로그 v1 (BOK 대상) — tasks 1.3, 데이터 명세서 겸용(1.6)
-# source: ecos | fred | upbit | coinbase     cycle: D | M | Q
+# source: ecos | fred | upbit | coinbase | bis | ecb | oecd | eurostat | worldbank | bls | treasury
+#         | binance | coingecko | gdelt | bcb | ibge          cycle: D | M | Q | A(연간)
 # code  : ecos 는 "통계표/항목경로", fred 는 시리즈 ID, upbit·coinbase 는 마켓 코드
 # lag_days: period 종료일부터 발표까지의 대략적인 일수(과거 백필 때 vintage 추정에 사용)
 # agent : inflation | growth | labor | financial | global | centralbank | market | household
@@ -20,7 +21,8 @@ indicators:
   - {id: KR_CORE_CPI, name: 근원물가지수(식료품·에너지 제외), source: ecos, code: 901Y010/DB, cycle: M, unit: 지수, agent: inflation, lag_days: 5}
   - {id: KR_IMPORT_PRICE, name: 수입물가지수(원화 기준), source: ecos, code: "401Y015/*AA/W", cycle: M, unit: 지수, agent: inflation, lag_days: 15}
   - {id: KR_INFL_OUTLOOK_CSI, name: 물가수준전망 CSI(1년 후), source: ecos, code: 511Y002/FMFA/99988, cycle: M, unit: 지수, agent: inflation, lag_days: -4}
-  - {id: KR_EXPECTED_INFLATION, name: 기대인플레이션율, source: ecos, code: "", cycle: M, unit: "%", agent: inflation, lag_days: -4, status: planned}
+  - {id: KR_EXPECTED_INFLATION, name: 기대인플레이션율(향후 1년), source: ecos, code: 511Y003/FMB, cycle: M, unit: "%", agent: inflation, lag_days: -4}
+  - {id: KR_EXPECTED_INFLATION_3Y, name: 기대인플레이션율(3년 후), source: ecos, code: 511Y003/FMC, cycle: M, unit: "%", agent: inflation, lag_days: -4}
   # ── 성장
   - {id: KR_GDP_QOQ, name: 실질 GDP 전기비(계절조정), source: ecos, code: 200Y102/10111, cycle: Q, unit: "%", agent: growth, lag_days: 26}
   - {id: KR_GDP_YOY, name: 실질 GDP 전년동기비, source: ecos, code: 200Y102/10211, cycle: Q, unit: "%", agent: growth, lag_days: 26}
@@ -44,7 +46,12 @@ indicators:
   - {id: KR_LOAN_RATE_MORTGAGE, name: 주택담보대출 금리(신규취급액), source: ecos, code: 121Y006/BECBLA0302, cycle: M, unit: "%", agent: household, lag_days: 30}
   - {id: KR_WEEKLY_APT, name: 주간 아파트 매매가격지수, source: ecos, code: "", cycle: D, unit: 지수, agent: household, lag_days: 3, status: planned}
   - {id: KR_CARD_LOAN, name: 카드론 잔액, source: ecos, code: "", cycle: M, unit: 십억원, agent: household, lag_days: 45, status: planned}
-  - {id: KR_MARGIN_LOAN, name: 신용융자 잔고, source: ecos, code: "", cycle: D, unit: 십억원, agent: market, lag_days: 2, status: planned}
+  - {id: KR_MARGIN_LOAN, name: 신용융자 잔고(월말), source: ecos, code: 901Y056/S23E, cycle: M, unit: 원, agent: market, lag_days: 30}
+  - {id: KR_INVESTOR_DEPOSIT, name: 투자자 예탁금(월말), source: ecos, code: 901Y056/S23A, cycle: M, unit: 원, agent: market, lag_days: 30}
+  - {id: KR_CARD_CASH_ADV, name: 개인 현금서비스 이용금액, source: ecos, code: 601Y003/201030/00, cycle: M, unit: 백만원, agent: household, lag_days: 60}
+  - {id: KR_CARD_DELINQ, name: 은행 신용카드대출 연체율, source: ecos, code: 901Y054/MO3AC/AB, cycle: M, unit: "%", agent: household, lag_days: 60}
+  - {id: KR_HH_DELINQ, name: 은행 가계대출 연체율, source: ecos, code: 901Y054/MO3AB/AB, cycle: M, unit: "%", agent: household, lag_days: 60}
+  - {id: KR_APT_TRADE_SEOUL, name: 아파트 매매 실거래가격지수(서울), source: ecos, code: 901Y089/200, cycle: M, unit: 지수, agent: household, lag_days: 45}
   # ── 자산시장
   - {id: KR_KOSPI, name: KOSPI 지수, source: ecos, code: 802Y001/0001000, cycle: D, unit: 지수, agent: market, lag_days: 0}
   - {id: KR_KOSDAQ, name: KOSDAQ 지수, source: ecos, code: 802Y001/0089000, cycle: D, unit: 지수, agent: market, lag_days: 0}
@@ -69,3 +76,59 @@ indicators:
   - {id: US_CORE_PCE, name: 미 근원 PCE 물가지수, source: fred, code: PCEPILFE, cycle: M, unit: 지수, agent: global, lag_days: 29}
   - {id: US_UNRATE, name: 미 실업률, source: fred, code: UNRATE, cycle: M, unit: "%", agent: global, lag_days: 6}
   - {id: US_PAYEMS, name: 미 비농업 취업자, source: fred, code: PAYEMS, cycle: M, unit: 천명, agent: global, lag_days: 6}
+  # ── 해외 공식 통계·시장(키 없이 공개된 경로). 피처에는 아직 넣지 않고 수집만 한다
+  - {id: POLICY_RATE_JP, name: 일본 정책금리(BIS), source: bis, code: WS_CBPOL/M.JP, cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: POLICY_RATE_EA, name: 유로존 정책금리(BIS), source: bis, code: WS_CBPOL/M.XM, cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: POLICY_RATE_CN, name: 중국 정책금리(BIS), source: bis, code: WS_CBPOL/M.CN, cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: POLICY_RATE_GB, name: 영국 정책금리(BIS), source: bis, code: WS_CBPOL/M.GB, cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: ECB_DFR, name: ECB 예금금리, source: ecb, code: FM/D.U2.EUR.4F.KR.DFR.LEV, cycle: D, unit: "%", agent: global, lag_days: 0}
+  - {id: EA_HICP_YOY, name: 유로존 HICP 전년동월비, source: eurostat, code: "prc_hicp_minr?geo=EA&coicop18=TOTAL&unit=RCH_A", cycle: M, unit: "%", agent: global, lag_days: 17}
+  - {id: KR_CLI, name: OECD 경기선행지수(한국), source: oecd, code: "OECD.SDD.STES,DSD_STES@DF_CLI/KOR.M.LI...AA...H", cycle: M, unit: 지수, agent: growth, lag_days: 40}
+  - {id: US_CLI, name: OECD 경기선행지수(미국), source: oecd, code: "OECD.SDD.STES,DSD_STES@DF_CLI/USA.M.LI...AA...H", cycle: M, unit: 지수, agent: global, lag_days: 40}
+  - {id: KR_GDP_GROWTH_WB, name: 한국 연간 성장률(World Bank), source: worldbank, code: KR/NY.GDP.MKTP.KD.ZG, cycle: A, unit: "%", agent: growth, lag_days: 120}
+  - {id: WORLD_GDP_GROWTH_WB, name: 세계 연간 성장률(World Bank), source: worldbank, code: WLD/NY.GDP.MKTP.KD.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: US_AHE, name: 미 시간당 평균임금(BLS), source: bls, code: CES0500000003, cycle: M, unit: 달러, agent: global, lag_days: 6}
+  - {id: US_CPI_NSA, name: 미 소비자물가지수(원계열·BLS), source: bls, code: CUUR0000SA0, cycle: M, unit: 지수, agent: global, lag_days: 13}
+  - {id: US_PUBLIC_DEBT, name: 미 연방정부 총부채, source: treasury, code: "v2/accounting/od/debt_to_penny:tot_pub_debt_out_amt", cycle: D, unit: 달러, agent: global, lag_days: 1}
+  - {id: BTC_USDT, name: 비트코인(USDT·바이낸스), source: binance, code: BTCUSDT, cycle: D, unit: USDT, agent: market, lag_days: 0}
+  - {id: BTC_DOMINANCE, name: 비트코인 도미넌스, source: coingecko, code: btc_dominance, cycle: D, unit: "%", agent: market, lag_days: 0}
+  - {id: CRYPTO_MCAP_USD, name: 가상자산 시가총액, source: coingecko, code: total_mcap_usd, cycle: D, unit: 달러, agent: market, lag_days: 0}
+  - {id: GDELT_TARIFF_VOL, name: 관세 관련 기사 비중(GDELT), source: gdelt, code: tariff, cycle: D, unit: "%", agent: global, lag_days: 1}
+  - {id: BR_SELIC, name: 브라질 Selic 목표금리, source: bcb, code: "432", cycle: D, unit: "%", agent: global, lag_days: 0}
+  - {id: BR_UNEMP, name: 브라질 실업률, source: ibge, code: 6381/4099, cycle: M, unit: "%", agent: global, lag_days: 30}
+  # ── 다국가 확장용(미국·일본·유로존·중국·튀르키예). 수집만 한다
+  - {id: POLICY_RATE_TR, name: 튀르키예 정책금리(BIS), source: bis, code: WS_CBPOL/M.TR, cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: POLICY_RATE_BR, name: 브라질 정책금리(BIS), source: bis, code: WS_CBPOL/M.BR, cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: US_GDP_REAL, name: 미 실질 GDP, source: fred, code: GDPC1, cycle: Q, unit: 십억달러, agent: global, lag_days: 30}
+  - {id: US_INDPRO, name: 미 산업생산지수, source: fred, code: INDPRO, cycle: M, unit: 지수, agent: global, lag_days: 17}
+  - {id: US_RETAIL, name: 미 소매판매, source: fred, code: RSAFS, cycle: M, unit: 백만달러, agent: global, lag_days: 16}
+  - {id: US_HOUSING_STARTS, name: 미 주택착공, source: fred, code: HOUST, cycle: M, unit: 천호, agent: global, lag_days: 19}
+  - {id: US_UMICH_SENT, name: 미시간대 소비자심리, source: fred, code: UMCSENT, cycle: M, unit: 지수, agent: global, lag_days: 30}
+  - {id: US_CORE_CPI, name: 미 근원 소비자물가지수, source: fred, code: CPILFESL, cycle: M, unit: 지수, agent: global, lag_days: 13}
+  - {id: US_10Y2Y, name: 미 국채 10년-2년 스프레드, source: fred, code: T10Y2Y, cycle: D, unit: "%p", agent: global, lag_days: 1}
+  - {id: US_MORTGAGE30, name: 미 30년 모기지 금리(주간), source: fred, code: MORTGAGE30US, cycle: D, unit: "%", agent: global, lag_days: 0}
+  - {id: US_JOBLESS_CLAIMS, name: 미 신규 실업수당 청구(주간), source: fred, code: ICSA, cycle: D, unit: 건, agent: global, lag_days: 5}
+  - {id: USDJPY, name: 엔/달러 환율, source: fred, code: DEXJPUS, cycle: D, unit: 엔, agent: global, lag_days: 3}
+  - {id: USDCNY, name: 위안/달러 환율, source: fred, code: DEXCHUS, cycle: D, unit: 위안, agent: global, lag_days: 3}
+  - {id: EURUSD, name: 달러/유로 환율, source: fred, code: DEXUSEU, cycle: D, unit: 달러, agent: global, lag_days: 3}
+  - {id: NIKKEI225, name: 닛케이 225, source: fred, code: NIKKEI225, cycle: D, unit: 지수, agent: market, lag_days: 1, terms: "Nikkei 저작권. 화면 재배포 전 확인"}
+  - {id: EA_UNEMP, name: 유로존 실업률(계절조정), source: eurostat, code: "une_rt_m?geo=EA21&s_adj=SA&age=TOTAL&sex=T&unit=PC_ACT", cycle: M, unit: "%", agent: global, lag_days: 32}
+  - {id: JP_CLI, name: OECD 경기선행지수(일본), source: oecd, code: "OECD.SDD.STES,DSD_STES@DF_CLI/JPN.M.LI...AA...H", cycle: M, unit: 지수, agent: global, lag_days: 40}
+  - {id: CN_CLI, name: OECD 경기선행지수(중국), source: oecd, code: "OECD.SDD.STES,DSD_STES@DF_CLI/CHN.M.LI...AA...H", cycle: M, unit: 지수, agent: global, lag_days: 40}
+  - {id: US_GDP_GROWTH_WB, name: 미국 연간 성장률(World Bank), source: worldbank, code: US/NY.GDP.MKTP.KD.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: CN_GDP_GROWTH_WB, name: 중국 연간 성장률(World Bank), source: worldbank, code: CN/NY.GDP.MKTP.KD.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: JP_GDP_GROWTH_WB, name: 일본 연간 성장률(World Bank), source: worldbank, code: JP/NY.GDP.MKTP.KD.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: TR_CPI_YOY_WB, name: 튀르키예 연간 물가상승률(World Bank), source: worldbank, code: TR/FP.CPI.TOTL.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: CN_CPI_YOY_WB, name: 중국 연간 물가상승률(World Bank), source: worldbank, code: CN/FP.CPI.TOTL.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: JP_CPI_YOY_WB, name: 일본 연간 물가상승률(World Bank), source: worldbank, code: JP/FP.CPI.TOTL.ZG, cycle: A, unit: "%", agent: global, lag_days: 120}
+  # ── 인도네시아·베트남(베트남은 BIS·OECD 에 없어 World Bank 연간 지표만 확보)
+  - {id: POLICY_RATE_ID, name: 인도네시아 정책금리(BIS), source: bis, code: "WS_CBPOL/M.ID", cycle: M, unit: "%", agent: global, lag_days: 20}
+  - {id: ID_CLI, name: OECD 경기선행지수(인도네시아), source: oecd, code: "OECD.SDD.STES,DSD_STES@DF_CLI/IDN.M.LI...AA...H", cycle: M, unit: "지수", agent: global, lag_days: 40}
+  - {id: ID_GDP_GROWTH_WB, name: 인도네시아 연간 성장률(World Bank), source: worldbank, code: "ID/NY.GDP.MKTP.KD.ZG", cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: ID_CPI_YOY_WB, name: 인도네시아 연간 물가상승률(World Bank), source: worldbank, code: "ID/FP.CPI.TOTL.ZG", cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: ID_USD_FX_WB, name: 인도네시아 연평균 대미 환율(World Bank), source: worldbank, code: "ID/PA.NUS.FCRF", cycle: A, unit: "현지통화/달러", agent: global, lag_days: 120}
+  - {id: ID_UNEMP_WB, name: 인도네시아 연간 실업률(World Bank), source: worldbank, code: "ID/SL.UEM.TOTL.ZS", cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: VN_GDP_GROWTH_WB, name: 베트남 연간 성장률(World Bank), source: worldbank, code: "VN/NY.GDP.MKTP.KD.ZG", cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: VN_CPI_YOY_WB, name: 베트남 연간 물가상승률(World Bank), source: worldbank, code: "VN/FP.CPI.TOTL.ZG", cycle: A, unit: "%", agent: global, lag_days: 120}
+  - {id: VN_USD_FX_WB, name: 베트남 연평균 대미 환율(World Bank), source: worldbank, code: "VN/PA.NUS.FCRF", cycle: A, unit: "현지통화/달러", agent: global, lag_days: 120}
+  - {id: VN_UNEMP_WB, name: 베트남 연간 실업률(World Bank), source: worldbank, code: "VN/SL.UEM.TOTL.ZS", cycle: A, unit: "%", agent: global, lag_days: 120}
