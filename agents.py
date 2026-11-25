@@ -120,7 +120,9 @@ def validate_signal(raw: str, features: Sequence[Mapping[str, Any]],
             raise SignalError(f"입력에 없는 feature_id: {fid!r}")
         clean_drivers.append({"feature_id": fid, "value": by_id[fid]["value"]})
 
+    # 지표 이름에 든 숫자("CD 91일", "12개월 전 대비")와 의결문 본문의 숫자는 그대로 인용할 수 있다
     doc_numbers = {t for d in documents for t in _numbers(str(d.get("text", "")))}
+    doc_numbers |= {t for f in features for t in _numbers(str(f.get("label", "")))}
     for token in _numbers(rationale):
         if token not in doc_numbers and not _matches(token, values):
             raise SignalError(f"근거 없는 수치: {token}")

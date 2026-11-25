@@ -169,3 +169,12 @@ def test_run_agent_k_abstains_without_majority_and_survives_provider_failure():
 
 def test_run_agent_k_no_llm_is_abstain():
     assert agents.run_agent_k("growth", _F, None)["abstain"]
+
+
+def test_numbers_in_feature_labels_are_allowed_but_others_still_rejected():
+    feats = [{"id": "KR_CD91.spread_vs_base", "label": "CD 91일 − 기준금리 스프레드", "value": 0.39, "unit": "%p"},
+             {"id": "KR_BASE_RATE.chg_12m", "label": "기준금리 12개월 전 대비 변화", "value": 0.5, "unit": "%p"}]
+    ok = _reply("HAWKISH", 0.6, "CD 91일 스프레드가 0.39 이고 12개월 전보다 0.5 올랐다", fid="KR_CD91.spread_vs_base")
+    assert not agents.run_agent("centralbank", feats, lambda s, u: ok)["abstain"]
+    bad = _reply("HAWKISH", 0.6, "스프레드 0.39, 다음 달 3.25 로 인상", fid="KR_CD91.spread_vs_base")
+    assert agents.run_agent("centralbank", feats, lambda s, u: bad)["abstain"]
