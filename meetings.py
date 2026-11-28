@@ -114,6 +114,69 @@ def pdf_text(data: bytes) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+# 의결문 본문(붙임) 문단의 첫머리 -> 주제. 순서대로 먼저 맞는 것을 쓴다.
+_BRIEF_TOPICS = (
+    ("decision", re.compile(r"^금융통화위원회는 다음 통화정책방향")),
+    ("vote", re.compile(r"^금번 기준금리 .{0,12}결정에 대해")),
+    ("outlook", re.compile(r"^금융통화위원회는 앞으로")),
+    ("global", re.compile(r"^세계경제")),
+    ("domestic", re.compile(r"^국내경제")),
+    ("inflation", re.compile(r"^물가")),
+    ("financial", re.compile(r"^금융[·ㆍ・\s]?외환시장")),
+)
+_HANGUL = re.compile(r"[가-힣]")
+_WORD_END = set("은는이가을를의에도로와과고며서다한할된될인및등중")   # 이 글자로 끝난 줄은 낱말이 끝난 것으로 본다
+_PARTICLE = set("은는이가을를의에도로와과")
+
+
+def _unwrap(lines: Sequence[str]) -> str:
+    """PDF 줄바꿈을 한 문단으로 잇는다(어림 규칙).
+
+    PDF 는 낱말 중간에서도 줄을 바꾼다. 앞줄이 한글이고 조사·어미로 끝나지 않았으면 낱말 중간으로 보고 붙인다.
+    괄호·% 뒤에 조사로 시작하는 줄도 붙인다. 그 밖에는 띄운다. 띄어쓰기가 원문과 다를 수 있다.
+    """
+    out = ""
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if not out:
+            out = line
+            continue
+        prev, nxt = out[-1], line[0]
+        mid_word = _HANGUL.match(prev) and _HANGUL.match(nxt) and prev not in _WORD_END
+        particle = prev in ")%" and nxt in _PARTICLE
+        out += ("" if mid_word or particle else " ") + line
+    return out.strip()
+
+
+def statement_brief(body: str) -> dict[str, Any]:
+    """의결문 원문 -> {sections: {주제: 문단}, rate_path}. 요약·해석 없이 원문 문단을 주제별로 나누기만 한다.
+
+    sections 키: decision(결정과 이유), global, domestic, inflation, financial, outlook(향후 방향), vote(표결).
+    rate_path: 금통위원 6개월 후 조건부 금리전망 점 분포 [{rate, count}] (경제전망 발표 회의에만 있다).
+    형식이 달라 찾지 못한 항목은 빠진다(예외를 내지 않는다).
+    """
+    start = body.find("(붙임)")
+    main = body[start + 4:] if start >= 0 else body
+    end = main.find("(별첨)")
+    extra = main[end:] if end >= 0 else ""
+    main = main[:end] if end >= 0 else main
+    sections: dict[str, str] = {}
+    for chunk in main.split("□")[1:]:
+        text = _unwrap(chunk.split("\n"))
+        for topic, pat in _BRIEF_TOPICS:
+            if pat.match(text) and topic not in sections:
+                sections[topic] = text[:1500]
+                break
+    path = None
+    notes = re.findall(r"주:\s*\d\)[^\n]*\n\s*((?:\d\.\d{2}%\s*\d+개[,\s]*)+)", extra)
+    if notes:
+        dots = [{"rate": float(r), "count": int(c)} for r, c in re.findall(r"(\d\.\d{2})%\s*(\d+)개", notes[-1])]
+        path = dots or None
+    return {"sections": sections, "rate_path": path}
+
+
 def outcome(rates: Sequence[Mapping[str, Any]], meeting_date: str) -> Optional[dict[str, Any]]:
     """기준금리 일별 값으로 회의 결과를 판정한다. 회의 다음 날 값이 아직 없으면 None(미확정).
 

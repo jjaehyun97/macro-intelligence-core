@@ -212,11 +212,89 @@ def indicator_list(obs: ObservationStore, as_of: str, agent: Optional[str] = Non
     return out
 
 
-def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = None, week_ago: Optional[Mapping[str, Any]] = None,
-              alerts: Sequence[Mapping[str, Any]] = (), backtest: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-    """웹 화면이 한 번에 받는 묶음(대시보드·근거 탐색·시나리오·시뮬레이터·신뢰도 검증)."""
+_UI_LABEL = {"hike": "up", "hold": "hold", "cut": "down"}
+_KO_LABEL = {"hike": "인상", "hold": "동결", "cut": "인하"}
+_BRIEF_TITLES = (("domestic", "국내 경기"), ("inflation", "물가"), ("financial", "금융·외환시장"),
+                 ("global", "세계경제"), ("outlook", "향후 정책 방향"))
+
+
+def latest_decision(obs: ObservationStore, docs: meetings.DocStore, as_of: str) -> Optional[dict[str, Any]]:
+    """가장 최근에 끝난 금통위의 결과와 의결문 원문 발췌. 결과가 아직 판정되지 않았으면 None.
+
+    배경 설명은 요약·해석 없이 의결문 문단을 주제별로 나눈 것이다(meetings.statement_brief).
+    """
+    from . import live_score          # 순환 참조를 피하려고 여기서 불러온다
+    rates = obs.get_as_of("KR_BASE_RATE", as_of)
+    for m in reversed(docs.meetings(end=as_of)):
+        res = live_score.resolve_outcome(rates, m["meeting_date"])
+        if res is None:
+            continue
+        doc = next((d for d in docs.latest_before(_next_day(m["meeting_date"]))
+                    if d["doc_date"] == m["meeting_date"]), None)
+        brief = meetings.statement_brief(doc["body"]) if doc else {"sections": {}, "rate_path": None}
+        sec = brief["sections"]
+        return {
+            "meetingDate": m["meeting_date"], "label": _UI_LABEL[res["label"]], "labelKo": _KO_LABEL[res["label"]],
+            "changeBp": res["change_bp"], "rateBefore": res["rate_before"], "rateAfter": res["rate_after"],
+            "status": res["status"], "statementUrl": doc["source_url"] if doc else m.get("statement_url"),
+            "summary": sec.get("decision"), "vote": sec.get("vote"),
+            "sections": [{"topic": k, "title": t, "text": sec[k]} for k, t in _BRIEF_TITLES if k in sec],
+            "ratePath": brief["rate_path"],
+            "sourceNote": "한국은행 통화정책방향 결정문 원문 발췌. 줄바꿈을 이으면서 띄어쓰기가 원문과 다를 수 있음",
+        }
+    return None
+
+
+def _next_day(day: str) -> str:
+    from datetime import date, timedelta
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+def next_meeting_view(record: Mapping[str, Any]) -> dict[str, Any]:
+    """다음 금통위 한 번에 대한 모형 확률. 일정이 아직 공개되지 않았으면 date 는 None."""
     pct = to_pct(record["probs"])
+    top = max(record["probs"], key=lambda k: record["probs"][k])
+    md = record.get("meeting_date")
+    return {"date": md, "probs": {"up": pct["hike"], "hold": pct["hold"], "down": pct["cut"]},
+            "top": _UI_LABEL[top], "topKo": _KO_LABEL[top], "modelVersion": record["model_version"],
+            "note": None if md else "한국은행이 다음 연도 회의 일정을 아직 공개하지 않았습니다. 일정이 나오면 날짜가 채워집니다.",
+            "method": "모형이 직접 예측하는 값은 이 다음 회의 한 번의 결과다. 기간별(3M·6M·12M) 확률은 이 값에서 가정으로 만든 누적값이다."}
+
+
+def expert_view(items: Sequence[Mapping[str, Any]], meeting_date: Optional[str]) -> Optional[dict[str, Any]]:
+    """회의 전 전문가 설문(뉴스 제목에서 추출). 대상 회의가 없거나 설문이 없으면 None."""
+    from . import newsfeed
+    if not meeting_date:
+        return None
+    con = newsfeed.consensus(items, meeting_date)
+    if not con["surveys"]:
+        return None
+    return {"meetingDate": meeting_date, "windowDays": con["window_days"], "top": _UI_LABEL[con["top"]],
+            "topKo": _KO_LABEL[con["top"]], "agree": con["agree"],
+            "surveys": [{"title": s["title"], "url": s["url"], "source": s["source"], "published": s["published"],
+                         "label": _UI_LABEL[s["label"]], "labelKo": _KO_LABEL[s["label"]],
+                         "sharePct": round(s["share"] * 100, 1), "n": s["n"], "reports": s["reports"]} for s in con["surveys"][:8]],
+            "note": "뉴스 제목의 설문 수치를 자동으로 읽은 참고 정보입니다. 모형 확률의 입력으로 쓰지 않습니다."}
+
+
+def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = None, week_ago: Optional[Mapping[str, Any]] = None,
+              alerts: Sequence[Mapping[str, Any]] = (), backtest: Optional[Mapping[str, Any]] = None,
+              docs: Optional[meetings.DocStore] = None, news: Sequence[Mapping[str, Any]] = (),
+              today: Optional[str] = None) -> dict[str, Any]:
+    """웹 화면이 한 번에 받는 묶음(대시보드·근거 탐색·시나리오·시뮬레이터·신뢰도 검증).
+
+    docs·news·today 를 주면 최근 결정, 전문가 설문, 날짜별 뉴스를 함께 싣는다(없으면 해당 키는 None·빈 목록).
+    """
+    from . import newsfeed
+    pct = to_pct(record["probs"])
+    decision = latest_decision(obs, docs, today) if obs is not None and docs is not None and today else None
+    # 전문가 설문은 다음 회의 것이 있으면 그것을, 없으면 방금 끝난 회의 것을 보여 준다
+    experts = expert_view(news, record.get("meeting_date")) or (expert_view(news, decision["meetingDate"]) if decision else None)
     return {
+        "latestDecision": decision,
+        "nextMeeting": next_meeting_view(record),
+        "expertViews": experts,
+        "news": newsfeed.by_date(news)[:30],
         "asOf": {"generatedAt": record["created_at"], "vintage": record["inputs_vintage"], "runId": record["run_id"]},
         "dataSource": record.get("data_source", "live"), "country": "KR",
         "forecast": {"forecastId": record["forecast_id"], "meetingDate": record["meeting_date"],

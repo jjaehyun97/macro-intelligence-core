@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from . import pipeline, views
+from . import meetings, newsfeed, pipeline, views
 from .store import ObservationStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,9 +35,11 @@ def build(db_path: str | Path, *, backtest_path: str | Path = BACKTEST_PATH, tod
     cut = (datetime.fromisoformat(rec["inputs_vintage"]) - timedelta(days=6)).date().isoformat()
     older = pipeline.latest_records(db_path, limit=1, before=cut)
     prev = pipeline.latest_records(db_path, limit=1, before=rec["inputs_vintage"])
+    start = (datetime.fromisoformat(today) - timedelta(days=45)).date().isoformat()
     out = views.dashboard(rec, obs=ObservationStore(db_path), week_ago=older[0] if older else None,
                           alerts=pipeline.alerts(rec, prev[0] if prev else None),
-                          backtest=views.load_backtest(Path(backtest_path)))
+                          backtest=views.load_backtest(Path(backtest_path)),
+                          docs=meetings.DocStore(db_path), news=newsfeed.NewsStore(db_path).items(start=start), today=today)
     limit = (datetime.fromisoformat(today) - timedelta(days=STALE_DAYS)).date().isoformat()
     return {**out, "stale": rec["inputs_vintage"] < limit}
 

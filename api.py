@@ -8,6 +8,10 @@
 - MACRO_WEBHOOK_SECRET  : n8n 등이 파이프라인을 깨울 때 쓰는 공유 시크릿. 없으면 실행 훅은 503
 - MACRO_RATE_LIMIT      : IP 당 분당 요청 수(기본 120). 운영에서는 Nginx limit_req 와 함께 쓴다
 - MACRO_ASK_RATE_LIMIT  : `/v1/ask` 의 IP 당 분당 요청 수(기본 10)
+- MACRO_ASK_DAILY_SESSION / MACRO_ASK_DAILY_IP / MACRO_ASK_DAILY_TOTAL : 질의응답 일일 상한(기본 50 / 200 / 5000)
+- MACRO_GROUNDING_DAILY : 웹 검색 보조(유료 호출)의 일일 상한(기본 100)
+- MACRO_GROUNDING_URL / MACRO_GROUNDING_SECRET : 웹 검색 보조 브리지. 없으면 기능이 꺼진다(grounding.py)
+- MACRO_REFRESH_COOLDOWN : `/v1/refresh` 가 수집·예측을 다시 돌리는 최소 간격(초, 기본 600)
 
 보안: 모든 조회는 매개변수 바인딩을 쓰고, 식별자는 카탈로그·형식 검사로 제한한다.
 오류 응답에는 내부 경로·예외 메시지를 넣지 않는다.
@@ -28,7 +32,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import catalog, integrations, meetings, pipeline, report, views
+import sqlite3
+
+from . import catalog, grounding, guard, integrations, meetings, newsfeed, pipeline, report, sink, views
 from .store import ObservationStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,12 +64,32 @@ class RateLimiter:
 
 class AskBody(BaseModel):
     question: str = Field(..., min_length=1, max_length=report.MAX_QUESTION)
+    web: bool = False          # 웹 검색 보조 근거를 함께 요청(유료 호출이라 별도 상한)
+
+
+class ReportBody(BaseModel):
+    question: str = Field(..., min_length=1, max_length=report.MAX_QUESTION)
+    reason: str = Field(..., min_length=1, max_length=500)
+    forecast_id: Optional[str] = Field(None, max_length=80, pattern=r"^[A-Za-z0-9_.:\-]+$")
+
+
+DAILY_DEFAULTS = {"session": 50, "ip": 200, "total": 5000, "grounding": 100}
+_DAILY_ENV = {"session": "MACRO_ASK_DAILY_SESSION", "ip": "MACRO_ASK_DAILY_IP", "total": "MACRO_ASK_DAILY_TOTAL",
+              "grounding": "MACRO_GROUNDING_DAILY"}
+_UNSET: Any = object()
 
 
 def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[str | Path] = None,
                webhook_secret: Optional[str] = None, rate_limit: Optional[int] = None,
                ask_rate_limit: Optional[int] = None, cors_origins: Optional[list[str]] = None, runner: Optional[Callable[[], dict[str, Any]]] = None,
-               today: Callable[[], str] = lambda: datetime.now(KST).date().isoformat()) -> FastAPI:
+               today: Callable[[], str] = lambda: datetime.now(KST).date().isoformat(),
+               daily_limits: Optional[dict[str, int]] = None,
+               grounder: Any = _UNSET, breaker: Optional[guard.CircuitBreaker] = None,
+               refresh_cooldown: Optional[int] = None, clock: Callable[[], float] = time.monotonic) -> FastAPI:
+    guard.install_log_masking()
+    limits = {k: (daily_limits or {}).get(k) or guard.env_int(_DAILY_ENV[k], v) for k, v in DAILY_DEFAULTS.items()}
+    ground = grounding.make_client() if grounder is _UNSET else grounder
+    ground_breaker = breaker or guard.CircuitBreaker()
     db = Path(db_path or os.getenv("MACRO_DB_PATH") or ROOT / "data" / "macro.sqlite3")
     bt_path = Path(backtest_path or ROOT / "data" / "backtest" / "backtest_BOK.json")
     secret = (webhook_secret if webhook_secret is not None else os.getenv("MACRO_WEBHOOK_SECRET", "")).strip()
@@ -75,10 +101,21 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
     app = FastAPI(title="Macro Intelligence API", version="1.0", docs_url="/v1/docs", openapi_url="/v1/openapi.json")
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
-                           allow_headers=["Content-Type", "X-Macro-Secret"])
+                           allow_headers=["Content-Type", "X-Macro-Secret", "X-Session-Id"])
+    usage = guard.UsageCounter(db)
+    cooldown = refresh_cooldown if refresh_cooldown is not None else guard.env_int("MACRO_REFRESH_COOLDOWN", 600)
+    refresh_state: dict[str, Any] = {"at": None, "record": None}
+    refresh_lock = threading.Lock()
+
+    def audit(event: str, ref: Optional[str], detail: dict[str, Any]) -> None:
+        """감사 기록 실패가 응답을 막지 않게 한다."""
+        try:
+            sink.audit(db, at=datetime.now(KST).isoformat(timespec="seconds"), event=event, ref=ref, detail=detail)
+        except sqlite3.Error:
+            pass
 
     @app.middleware("http")
-    async def guard(request: Request, call_next):  # type: ignore[no-untyped-def]
+    async def http_guard(request: Request, call_next):  # type: ignore[no-untyped-def]
         client = request.client.host if request.client else "unknown"
         if not limiter.allow(client):
             return JSONResponse({"error": "rate_limited", "message": "요청이 너무 많습니다. 잠시 후 다시 시도하세요."},
@@ -185,12 +222,58 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
             raise HTTPException(503, detail={"error": "no_backtest", "message": "백테스트 결과가 아직 없습니다."})
         return view
 
+    def news_items() -> list[dict[str, Any]]:
+        start = (datetime.fromisoformat(today()) - timedelta(days=45)).date().isoformat()
+        try:
+            return newsfeed.NewsStore(db).items(start=start)
+        except sqlite3.Error:
+            return []
+
+    def dashboard_of(rec: dict[str, Any]) -> dict[str, Any]:
+        out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
+                              backtest=views.load_backtest(bt_path), docs=docs(), news=news_items(), today=today())
+        return {**out, "stale": stale(rec)}
+
     @app.get("/v1/dashboard/KR")
     def dashboard() -> dict[str, Any]:
-        rec = latest()
-        out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
-                              backtest=views.load_backtest(bt_path))
-        return {**out, "stale": stale(rec)}
+        return dashboard_of(latest())
+
+    @app.get("/v1/news")
+    def news(days: int = Query(30, ge=1, le=90)) -> dict[str, Any]:
+        """날짜별 뉴스 근거(제목·링크·매체). 본문은 저장하지 않는다."""
+        start = (datetime.fromisoformat(today()) - timedelta(days=days)).date().isoformat()
+        try:
+            items = newsfeed.NewsStore(db).items(start=start, limit=1000)
+        except sqlite3.Error:
+            items = []
+        return {"days": newsfeed.by_date(items), "count": len(items)}
+
+    @app.post("/v1/refresh")
+    def refresh() -> dict[str, Any]:
+        """화면의 '지금 새로 조회' 버튼. 수집·예측을 다시 돌리고 그 결과로 만든 화면 묶음을 준다.
+
+        누구나 누를 수 있으므로 전체 공용 간격(cooldown)을 둔다. 간격 안에 다시 오면 돌리지 않고 최신 결과를 준다.
+        실행기가 없거나 실패해도 저장된 최신 예측으로 응답한다(refreshed=false).
+        """
+        ran, reason = False, "cooldown"
+        with refresh_lock:
+            now = clock()
+            due = refresh_state["at"] is None or now - refresh_state["at"] >= cooldown
+            if runner is None:
+                reason = "runner_unavailable"
+            elif due:
+                refresh_state["at"] = now          # 실패해도 간격을 지킨다(연속 재시도로 외부 API 를 두드리지 않게)
+                try:
+                    refresh_state["record"] = runner()["record"]
+                    ran, reason = True, "ok"
+                except Exception:
+                    reason = "run_failed"
+            rec = refresh_state["record"] or latest()
+            wait = 0 if refresh_state["at"] is None else max(0, int(cooldown - (clock() - refresh_state["at"])))
+        if ran:
+            audit("refresh", rec.get("forecast_id"), {"signal_source": rec.get("signal_source")})
+        return {**dashboard_of(rec), "refresh": {"refreshed": ran, "reason": reason, "retryAfterSec": wait,
+                                                "servedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}
 
     @app.get("/v1/reports/latest")
     def report_latest() -> dict[str, Any]:
@@ -199,18 +282,61 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         return {**report.build_report(rec, backtest=views.backtest_view(views.load_backtest(bt_path))), "stale": stale(rec)}
 
     @app.post("/v1/ask")
-    def ask(body: AskBody, request: Request) -> dict[str, Any]:
-        """근거 기반 질의응답. LLM 을 부르지 않으므로 비용이 들지 않지만, 남용을 막으려 별도 한도를 둔다."""
+    def ask(body: AskBody, request: Request, x_session_id: Optional[str] = Header(None)) -> dict[str, Any]:
+        """근거 기반 질의응답. 본문은 LLM 을 부르지 않는다. 남용을 막으려 분당·일일 한도를 둔다.
+
+        순서: 분당 한도 -> 일일 한도(전체 -> IP -> 세션) -> 답변 -> (요청 시) 웹 검색 보조 -> 감사 기록."""
         client = request.client.host if request.client else "unknown"
         if not ask_limiter.allow(client):
             raise HTTPException(429, detail={"error": "rate_limited", "message": "질문이 너무 많습니다. 잠시 후 다시 시도하세요."})
+        day, sess = today(), guard.session_key(x_session_id)
+        # 전체 상한을 넘으면 질의응답만 멈춘다(조회 API 는 계속 동작)
+        if not usage.hit(day, "total", "all", limits["total"]):
+            raise HTTPException(503, detail={"error": "ask_paused", "message": "오늘 질의응답 사용량이 한도에 도달했습니다. 내일 다시 이용해 주세요."})
+        if not usage.hit(day, "ip", guard.ip_key(client), limits["ip"]) or (
+                sess is not None and not usage.hit(day, "session", sess, limits["session"])):
+            raise HTTPException(429, detail={"error": "daily_limit", "message": "오늘 질문 한도에 도달했습니다. 내일 다시 이용해 주세요."})
         rec = latest()
         try:
             out = report.answer(body.question, rec, backtest=views.backtest_view(views.load_backtest(bt_path)),
                                 search=lambda q: docs().search(q, as_of=rec["inputs_vintage"], limit=3))
         except ValueError:
             raise HTTPException(422, detail={"error": "bad_question", "message": "질문 형식이 올바르지 않습니다."}) from None
-        return {**out, "stale": stale(rec)}
+
+        signals = guard.injection_signals(out["question"])
+        web, web_status = None, "not_requested"
+        if body.web:
+            if ground is None:
+                web_status = "off"
+            elif out["intent"] == "advice" or signals:
+                web_status = "blocked"        # 투자 권유 질문·인젝션 시도는 외부 모델로 보내지 않는다
+            elif not ground_breaker.allow():
+                web_status = "paused"
+            elif not usage.hit(day, "grounding", "all", limits["grounding"]):
+                web_status = "limit"
+            else:
+                web = ground(out["question"])
+                ground_breaker.record(web is not None)
+                web_status = "ok" if web is not None else "unavailable"
+        audit("ask", rec["forecast_id"], {"question": guard.mask(out["question"]), "intent": out["intent"],
+                                          "refused_advice": out["refused_advice"], "injection": signals,
+                                          "out_of_scope": out["intent"] == "search", "web": web_status, "session": sess})
+        return {**out, "stale": stale(rec), "grounding": web, "grounding_status": web_status}
+
+    @app.post("/v1/ask/report")
+    def ask_report(body: ReportBody, request: Request) -> dict[str, Any]:
+        """답변 신고. 검토 큐(answer_reports)에 마스킹해서 쌓는다."""
+        client = request.client.host if request.client else "unknown"
+        if not ask_limiter.allow(client):
+            raise HTTPException(429, detail={"error": "rate_limited", "message": "요청이 너무 많습니다. 잠시 후 다시 시도하세요."})
+        try:
+            question, reason = report.clean_question(body.question), report.clean_question(body.reason[:report.MAX_QUESTION])
+        except ValueError:
+            raise HTTPException(422, detail={"error": "bad_report", "message": "신고 형식이 올바르지 않습니다."}) from None
+        at = datetime.now(KST).isoformat(timespec="seconds")
+        rid = usage.add_report(at=at, forecast_id=body.forecast_id, question=question, reason=reason)
+        audit("ask_report", body.forecast_id, {"report_id": rid})
+        return {"received": True, "report_id": rid}
 
     @app.post("/v1/hooks/run")
     def hook_run(x_macro_secret: Optional[str] = Header(None)) -> dict[str, Any]:
@@ -237,6 +363,10 @@ def _default_runner() -> dict[str, Any]:
     today = datetime.now(KST).date()
     collect.run(ObservationStore(db), start=None, today=today)
     meetings.sync(meetings.DocStore(db), [today.year])
+    try:
+        newsfeed.sync(newsfeed.NewsStore(db))          # 뉴스가 실패해도 예측은 계속한다
+    except (newsfeed.NewsError, sqlite3.Error):
+        pass
     llm, model, _ = make_llm(None)
     return pipeline.run(db, llm=llm, llm_model=model)
 
