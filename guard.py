@@ -64,7 +64,13 @@ def mask(text: object, env: Optional[Mapping[str, str]] = None) -> str:
 
 
 def _mask_record(record: logging.LogRecord) -> logging.LogRecord:
-    """로그 메시지(인자를 합친 최종 문자열)와 예외 문자열을 가린다."""
+    """로그 메시지(인자를 합친 최종 문자열)와 예외 문자열을 가린다.
+
+    uvicorn 접속 로그는 포매터가 args 5개(주소, 메서드, 경로, HTTP 버전, 상태)를 직접 꺼내 쓰므로
+    args 를 비우면 요청마다 포맷 오류가 난다. 이 로거만 인자 구조를 두고 문자열 인자를 하나씩 가린다."""
+    if record.name == "uvicorn.access" and isinstance(record.args, tuple):
+        record.args = tuple(mask(a) if isinstance(a, str) else a for a in record.args)
+        return record
     try:
         message = record.getMessage()
     except Exception:

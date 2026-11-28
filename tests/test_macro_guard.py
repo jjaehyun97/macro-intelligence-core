@@ -300,3 +300,16 @@ def test_cors_allows_session_header(db):
     assert r.status_code == 200 and "x-session-id" in r.headers["access-control-allow-headers"].lower()
     evil = c.options("/v1/ask", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert "access-control-allow-origin" not in evil.headers
+
+
+def test_uvicorn_access_record_keeps_args_and_masks_strings():
+    """접속 로그는 포매터가 args 5개를 꺼내 쓴다. 비우면 요청마다 포맷 오류가 난다(운영에서 발견)."""
+    import logging
+    from uvicorn.logging import AccessFormatter
+    args = ("1.2.3.4:5", "GET", "/v1/x?email=someone@example.com", "1.1", 200)
+    rec = guard._mask_record(logging.LogRecord("uvicorn.access", logging.INFO, "f", 1, '%s - "%s %s HTTP/%s" %d', args, None))
+    assert len(rec.args) == 5 and rec.args[4] == 200 and "someone@example.com" not in rec.args[2]
+    line = AccessFormatter('%(client_addr)s - "%(request_line)s" %(status_code)s', use_colors=False).format(rec)
+    assert "GET /v1/x" in line and "200" in line and "someone@example.com" not in line
+    other = guard._mask_record(logging.LogRecord("app", logging.INFO, "f", 1, "mail %s", ("someone@example.com",), None))
+    assert other.args == () and "someone@example.com" not in other.msg       # 다른 로거는 기존 동작
