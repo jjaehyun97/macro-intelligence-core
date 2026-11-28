@@ -280,12 +280,14 @@ def expert_view(items: Sequence[Mapping[str, Any]], meeting_date: Optional[str])
 def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = None, week_ago: Optional[Mapping[str, Any]] = None,
               alerts: Sequence[Mapping[str, Any]] = (), backtest: Optional[Mapping[str, Any]] = None,
               docs: Optional[meetings.DocStore] = None, news: Sequence[Mapping[str, Any]] = (),
-              today: Optional[str] = None) -> dict[str, Any]:
+              today: Optional[str] = None, policies: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """웹 화면이 한 번에 받는 묶음(대시보드·근거 탐색·시나리오·시뮬레이터·신뢰도 검증).
+
+    policies(정책 발표 목록)와 today 를 주면 분야별 실제 정책 발표를 `policies` 키에 싣는다(없으면 None).
 
     docs·news·today 를 주면 최근 결정, 전문가 설문, 날짜별 뉴스를 함께 싣는다(없으면 해당 키는 None·빈 목록).
     """
-    from . import newsfeed
+    from . import newsfeed, policyfeed
     pct = to_pct(record["probs"])
     decision = latest_decision(obs, docs, today) if obs is not None and docs is not None and today else None
     # 전문가 설문은 다음 회의 것이 있으면 그것을, 없으면 방금 끝난 회의 것을 보여 준다
@@ -295,6 +297,7 @@ def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = No
         "nextMeeting": next_meeting_view(record),
         "expertViews": experts,
         "news": newsfeed.by_date(news)[:30],
+        "policies": policyfeed.view(list(policies), today) if policies and today else None,
         "asOf": {"generatedAt": record["created_at"], "vintage": record["inputs_vintage"], "runId": record["run_id"]},
         "dataSource": record.get("data_source", "live"), "country": "KR",
         "forecast": {"forecastId": record["forecast_id"], "meetingDate": record["meeting_date"],

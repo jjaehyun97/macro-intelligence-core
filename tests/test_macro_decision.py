@@ -233,3 +233,18 @@ def test_refresh_background_failure_keeps_latest_and_hides_error(db):
     res = c.post("/v1/refresh")
     assert res.json()["refresh"]["reason"] == "cooldown" and res.json()["asOf"]["runId"] == stored and "secret" not in res.text
     assert c.post("/v1/refresh/status").status_code == 405
+
+
+def test_dashboard_carries_real_policy_items_when_stored(db):
+    """화면 묶음: 저장된 것이 없으면 None, 있으면 60일 안의 분류된 항목만 싣는다."""
+    from macro import policyfeed
+    assert client(db).get("/v1/dashboard/KR").json()["policies"] is None
+    policyfeed.PolicyStore(db).add([
+        {"title": "긴급 시장상황점검회의 개최", "url": "https://www.moef.go.kr/a", "source": "기획재정부",
+         "area": "금융시장·외환", "published": "2026-11-22"},
+        {"title": "아주 오래된 예산 발표", "url": "https://www.moef.go.kr/old", "source": "기획재정부",
+         "area": "재정·세제", "published": "2026-01-02"},
+        {"title": "분류 안 됨", "url": "https://www.moef.go.kr/n", "source": "기획재정부", "area": "", "published": "2026-11-23"}], "t")
+    pol = client(db).get("/v1/dashboard/KR").json()["policies"]
+    assert pol["count"] == 1 and pol["areas"][0]["area"] == "금융시장·외환" and pol["asOf"] == "2026-11-28"
+    assert pol["areas"][0]["items"][0]["url"] == "https://www.moef.go.kr/a"

@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 
 import sqlite3
 
-from . import catalog, grounding, guard, integrations, meetings, newsfeed, pipeline, report, sink, views
+from . import catalog, grounding, guard, integrations, meetings, newsfeed, pipeline, policyfeed, report, sink, views
 from .store import ObservationStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -230,9 +230,17 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         except sqlite3.Error:
             return []
 
+    def policy_items() -> list[dict[str, Any]]:
+        start = (datetime.fromisoformat(today()) - timedelta(days=60)).date().isoformat()
+        try:
+            return policyfeed.PolicyStore(db).items(start=start)
+        except sqlite3.Error:
+            return []
+
     def dashboard_of(rec: dict[str, Any]) -> dict[str, Any]:
         out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
-                              backtest=views.load_backtest(bt_path), docs=docs(), news=news_items(), today=today())
+                              backtest=views.load_backtest(bt_path), docs=docs(), news=news_items(), today=today(),
+                              policies=policy_items())
         return {**out, "stale": stale(rec)}
 
     @app.get("/v1/dashboard/KR")
@@ -399,6 +407,10 @@ def _default_runner() -> dict[str, Any]:
     try:
         newsfeed.sync(newsfeed.NewsStore(db))          # 뉴스가 실패해도 예측은 계속한다
     except (newsfeed.NewsError, sqlite3.Error):
+        pass
+    try:
+        policyfeed.sync(policyfeed.PolicyStore(db))    # 정책 발표 목록. 실패해도 예측은 계속한다
+    except sqlite3.Error:
         pass
     llm, model, _ = make_llm(None)
     return pipeline.run(db, llm=llm, llm_model=model, workers=6)     # 에이전트 6개의 LLM 호출을 동시에
