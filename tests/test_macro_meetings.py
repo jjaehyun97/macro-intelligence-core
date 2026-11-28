@@ -97,6 +97,16 @@ def test_search_respects_as_of_and_sanitizes(store):
     assert store.search("!!!") == []
 
 
+def test_search_recent_orders_by_date_and_keeps_as_of(store):
+    add(store, "2025-07-10", "기준금리 기준금리 기준금리 유지 결정")      # 낱말이 많아 관련도는 더 높다
+    add(store, "2026-08-27", "기준금리 인상 결정")
+    add(store, "2026-11-26", "기준금리 인상")
+    assert [d["doc_date"] for d in store.search("기준금리", recent=True)] == ["2026-11-26", "2026-08-27", "2025-07-10"]
+    assert [d["doc_date"] for d in store.search("기준금리", recent=True, limit=1)] == ["2026-11-26"]
+    assert [d["doc_date"] for d in store.search("기준금리", recent=True, as_of="2026-11-26")] == ["2026-08-27", "2025-07-10"]
+    assert store.search("없는낱말", recent=True) == []
+
+
 def test_meetings_upsert_keeps_existing_url(store):
     store.add_meeting("2026-11-26", None, "t")
     store.add_meeting("2026-11-26", "https://www.bok.or.kr/fileSrc/x.pdf", "t")

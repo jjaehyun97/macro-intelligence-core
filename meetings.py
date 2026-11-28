@@ -247,8 +247,8 @@ class DocStore:
                 "SELECT * FROM documents WHERE kind = ? AND doc_date < ? ORDER BY doc_date DESC LIMIT ?",
                 (kind, as_of, n))]
 
-    def search(self, query: str, *, as_of: str = "9999-12-31", limit: int = 5) -> list[dict[str, Any]]:
-        """FTS5 검색. 사용자 입력은 낱말만 남겨 구문 주입을 막는다."""
+    def search(self, query: str, *, as_of: str = "9999-12-31", limit: int = 5, recent: bool = False) -> list[dict[str, Any]]:
+        """FTS5 검색. 사용자 입력은 낱말만 남겨 구문 주입을 막는다. recent=True 면 최신 문서 순."""
         words = re.findall(r"[0-9A-Za-z가-힣]+", query)[:8]
         if not words:
             return []
@@ -258,7 +258,8 @@ class DocStore:
                 "SELECT d.doc_id, d.kind, d.doc_date, d.title, d.source_url,"
                 " snippet(documents_fts, 1, '', '', ' … ', 24) AS snippet"
                 " FROM documents_fts f JOIN documents d ON d.doc_id = f.doc_id"
-                " WHERE documents_fts MATCH ? AND d.doc_date < ? ORDER BY rank LIMIT ?",
+                " WHERE documents_fts MATCH ? AND d.doc_date < ? ORDER BY "
+                + ("d.doc_date DESC, rank" if recent else "rank") + " LIMIT ?",
                 (match, as_of, max(1, min(limit, 20))))]
 
 

@@ -182,3 +182,21 @@ def test_ask_and_report_without_forecast_return_503(tmp_path):
     c = client(empty)
     assert c.get("/v1/reports/latest").status_code == 503
     assert c.post("/v1/ask", json={"question": "금리"}).status_code == 503
+
+
+def test_unknown_meeting_date_is_not_printed_as_none():
+    rec = {**RECORD, "meeting_date": None}
+    out = report.answer("금리 내려?", rec)
+    assert "None" not in out["answer"] and out["answer"].startswith("다음 금통위")
+    assert out["validation"]["ok"]
+    assert report.answer("금리 내려?", RECORD)["answer"].startswith("2026-11-26 금통위")
+
+
+def test_rate_question_uses_recent_search_when_given():
+    old, new = [{"title": "옛 결정문", "doc_date": "2025-07-10"}], [{"title": "최신 결정문", "doc_date": "2026-11-26"}]
+    titles = lambda o: [c["title"] for c in o["evidence"]]
+    rate = report.answer("금리 내려?", RECORD, search=lambda q: old, recent_search=lambda q: new)
+    assert rate["intent"] == "rate" and "최신 결정문" in titles(rate) and "옛 결정문" not in titles(rate)
+    why = report.answer("왜 긴축 쪽이야?", RECORD, search=lambda q: old, recent_search=lambda q: new)
+    assert "옛 결정문" in titles(why) and "최신 결정문" not in titles(why)        # 다른 질문은 관련도 순 그대로
+    assert "옛 결정문" in titles(report.answer("금리 내려?", RECORD, search=lambda q: old))   # 없으면 기존 동작

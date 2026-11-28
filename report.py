@@ -118,7 +118,8 @@ def build_report(record: Mapping[str, Any], *, backtest: Optional[Mapping[str, A
     dove = [a["name"] for a in active if a["direction"] == "DOVISH"]
     crisis_on = [k for k, v in (record.get("crisis_conditions") or {}).items() if v]
 
-    conclusion = (f"{record['meeting_date']} 금통위 결과에 대한 모형 확률은 인하 {pct['cut']}%, 동결 {pct['hold']}%, "
+    when = record.get("meeting_date") or "다음"      # 회의일 미공개(None)면 날짜 대신 "다음"
+    conclusion = (f"{when} 금통위 결과에 대한 모형 확률은 인하 {pct['cut']}%, 동결 {pct['hold']}%, "
                   f"인상 {pct['hike']}% 이며 가장 높은 것은 {_OUTCOME_KO[top]}입니다. "
                   f"금융 불안(Crisis) 확률은 {round(record.get('crisis_prob', 0) * 100)}% 입니다.")
     drivers = (f"긴축 쪽 신호: {', '.join(hawk) or '없음'}. 완화 쪽 신호: {', '.join(dove) or '없음'}. "
@@ -208,8 +209,11 @@ def _card(title: str, detail: str, source: str = "", url: str = "") -> dict[str,
 
 
 def answer(question: Any, record: Mapping[str, Any], *, backtest: Optional[Mapping[str, Any]] = None,
-           search: Optional[Callable[[str], Sequence[Mapping[str, Any]]]] = None) -> dict[str, Any]:
-    """질문에 예측 기록과 문서 검색 결과만으로 답한다(LLM 을 쓰지 않는다)."""
+           search: Optional[Callable[[str], Sequence[Mapping[str, Any]]]] = None,
+           recent_search: Optional[Callable[[str], Sequence[Mapping[str, Any]]]] = None) -> dict[str, Any]:
+    """질문에 예측 기록과 문서 검색 결과만으로 답한다(LLM 을 쓰지 않는다).
+
+    recent_search 가 있으면 금리 질문(rate)은 관련도 대신 최신 문서 순으로 근거를 붙인다."""
     q = clean_question(question)
     intent = classify(q)
     report = build_report(record, backtest=backtest)
@@ -243,7 +247,8 @@ def answer(question: Any, record: Mapping[str, Any], *, backtest: Optional[Mappi
     else:
         text = "질문과 직접 맞는 항목을 찾지 못해, 현재 예측 요약과 관련 문서를 보여 드립니다. " + sec["conclusion"]
 
-    hits = list(search(q)) if search and intent in ("search", "why", "rate") else []
+    finder = recent_search if intent == "rate" and recent_search else search
+    hits = list(finder(q)) if finder and intent in ("search", "why", "rate") else []
     for h in hits[:3]:
         cards.append(_card(str(h.get("title", "문서")), str(h.get("snippet", ""))[:200], str(h.get("doc_date", "")),
                            str(h.get("source_url", ""))))

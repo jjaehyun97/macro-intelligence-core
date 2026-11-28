@@ -299,7 +299,8 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         rec = latest()
         try:
             out = report.answer(body.question, rec, backtest=views.backtest_view(views.load_backtest(bt_path)),
-                                search=lambda q: docs().search(q, as_of=rec["inputs_vintage"], limit=3))
+                                search=lambda q: docs().search(q, as_of=rec["inputs_vintage"], limit=3),
+                                recent_search=lambda q: docs().search(q, as_of=rec["inputs_vintage"], limit=3, recent=True))
         except ValueError:
             raise HTTPException(422, detail={"error": "bad_question", "message": "질문 형식이 올바르지 않습니다."}) from None
 
