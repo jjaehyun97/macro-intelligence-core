@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +24,17 @@ DB_PATH = ROOT / "data" / "macro.sqlite3"
 BACKTEST_PATH = ROOT / "data" / "backtest" / "backtest_BOK.json"
 KST = timezone(timedelta(hours=9))
 STALE_DAYS = 3
+
+
+def _real(db_path: str | Path, today: str) -> Optional[dict[str, Any]]:
+    """실데이터 묶음 + 저장된 진단. 만들 수 없으면 None."""
+    from . import diagnosis, realviews
+    try:
+        dates = [m["meeting_date"] for m in meetings.DocStore(db_path).meetings(end=today)]
+        real = realviews.build(ObservationStore(db_path), today, dates)
+        return {**real, "diagnosis": diagnosis.DiagnosisStore(db_path).latest(today)}
+    except (sqlite3.Error, ValueError, KeyError):
+        return None
 
 
 def build(db_path: str | Path, *, backtest_path: str | Path = BACKTEST_PATH, today: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -41,7 +53,8 @@ def build(db_path: str | Path, *, backtest_path: str | Path = BACKTEST_PATH, tod
                           backtest=views.load_backtest(Path(backtest_path)),
                           docs=meetings.DocStore(db_path), news=newsfeed.NewsStore(db_path).items(start=start), today=today,
                           policies=policyfeed.PolicyStore(db_path).items(
-                              start=(datetime.fromisoformat(today) - timedelta(days=60)).date().isoformat()))
+                              start=(datetime.fromisoformat(today) - timedelta(days=60)).date().isoformat()),
+                          real=_real(db_path, today))
     limit = (datetime.fromisoformat(today) - timedelta(days=STALE_DAYS)).date().isoformat()
     return {**out, "stale": rec["inputs_vintage"] < limit}
 

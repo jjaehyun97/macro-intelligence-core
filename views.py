@@ -280,9 +280,11 @@ def expert_view(items: Sequence[Mapping[str, Any]], meeting_date: Optional[str])
 def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = None, week_ago: Optional[Mapping[str, Any]] = None,
               alerts: Sequence[Mapping[str, Any]] = (), backtest: Optional[Mapping[str, Any]] = None,
               docs: Optional[meetings.DocStore] = None, news: Sequence[Mapping[str, Any]] = (),
-              today: Optional[str] = None, policies: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+              today: Optional[str] = None, policies: Sequence[Mapping[str, Any]] = (),
+              real: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """웹 화면이 한 번에 받는 묶음(대시보드·근거 탐색·시나리오·시뮬레이터·신뢰도 검증).
 
+    real 은 수집 지표로 만든 세계·자산시장·가계·스트레스·진단 묶음이다(realviews.build, 없으면 None).
     policies(정책 발표 목록)와 today 를 주면 분야별 실제 정책 발표를 `policies` 키에 싣는다(없으면 None).
 
     docs·news·today 를 주면 최근 결정, 전문가 설문, 날짜별 뉴스를 함께 싣는다(없으면 해당 키는 None·빈 목록).
@@ -298,6 +300,7 @@ def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = No
         "expertViews": experts,
         "news": newsfeed.by_date(news)[:30],
         "policies": policyfeed.view(list(policies), today) if policies and today else None,
+        "real": dict(real) if real else None,
         "asOf": {"generatedAt": record["created_at"], "vintage": record["inputs_vintage"], "runId": record["run_id"]},
         "dataSource": record.get("data_source", "live"), "country": "KR",
         "forecast": {"forecastId": record["forecast_id"], "meetingDate": record["meeting_date"],

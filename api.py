@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import re
 import threading
@@ -34,7 +35,8 @@ from pydantic import BaseModel, Field
 
 import sqlite3
 
-from . import catalog, grounding, guard, integrations, meetings, newsfeed, pipeline, policyfeed, report, sink, views
+from . import (catalog, diagnosis, grounding, guard, integrations, meetings, newsfeed, pipeline, policyfeed, realviews,
+               report, sink, views)
 from .store import ObservationStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -237,10 +239,30 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         except sqlite3.Error:
             return []
 
+    real_cache: dict[str, Any] = {"key": None, "value": None}
+
+    def real_bundle(rec: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """실제 지표 묶음 + 저장된 진단. 같은 날·같은 예측이면 다시 계산하지 않는다. 실패하면 None(화면은 예시로 남는다)."""
+        key = (today(), rec.get("forecast_id"), rec.get("created_at"))
+        if real_cache["key"] != key:
+            try:
+                real = build_real(db, today())
+            except (sqlite3.Error, ValueError, KeyError):
+                real = None
+            real_cache.update(key=key, value=real)
+        real = real_cache["value"]
+        if real is None:
+            return None
+        try:
+            diag = diagnosis.DiagnosisStore(db).latest(today())
+        except sqlite3.Error:
+            diag = None
+        return {**real, "diagnosis": diag}
+
     def dashboard_of(rec: dict[str, Any]) -> dict[str, Any]:
         out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
                               backtest=views.load_backtest(bt_path), docs=docs(), news=news_items(), today=today(),
-                              policies=policy_items())
+                              policies=policy_items(), real=real_bundle(rec))
         return {**out, "stale": stale(rec)}
 
     @app.get("/v1/dashboard/KR")
@@ -396,6 +418,32 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
     return app
 
 
+def build_real(db: str | Path, today: str) -> dict[str, Any]:
+    """수집 지표로 만든 실데이터 묶음(세계·자산시장·가계·스트레스)."""
+    dates = [m["meeting_date"] for m in meetings.DocStore(db).meetings(end=today)]
+    return realviews.build(ObservationStore(db), today, dates)
+
+
+def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Optional[str], today: str) -> bool:
+    """실제 지표·의결문·정책 발표로 정책 진단을 만들어 저장한다. 만들지 못하면 False(이전 진단이 남는다)."""
+    if llm is None:
+        return False
+    try:
+        docs = meetings.DocStore(db).latest_before(today)
+        sections = meetings.statement_brief(docs[0]["body"])["sections"] if docs else {}
+        statement = {k: sections[k] for k in ("decision", "outlook") if k in sections}
+        start = (datetime.fromisoformat(today) - timedelta(days=30)).date().isoformat()
+        policies = [p for p in policyfeed.PolicyStore(db).items(start=start) if p.get("area")][:20]
+        diagnosis.run(db, build_real(db, today), record, llm, model=model, as_of=today, statement=statement, policies=policies)
+        return True
+    except diagnosis.DiagnosisError as e:        # 검증 탈락 사유는 응답 내용이 아니라 규칙 이름이라 기록해도 된다
+        logging.getLogger(__name__).warning("정책 진단 검증 실패: %s", str(e)[:200])
+        return False
+    except (sqlite3.Error, ValueError, KeyError, RuntimeError) as e:
+        logging.getLogger(__name__).warning("정책 진단 생성 실패(%s)", type(e).__name__)
+        return False
+
+
 def _default_runner() -> dict[str, Any]:
     """수집 -> 회의 일정 갱신 -> 예측. LLM 이 없으면 규칙 기반 신호로 돈다."""
     from . import collect
@@ -413,7 +461,9 @@ def _default_runner() -> dict[str, Any]:
     except sqlite3.Error:
         pass
     llm, model, _ = make_llm(None)
-    return pipeline.run(db, llm=llm, llm_model=model, workers=6)     # 에이전트 6개의 LLM 호출을 동시에
+    out = pipeline.run(db, llm=llm, llm_model=model, workers=6)      # 에이전트 6개의 LLM 호출을 동시에
+    write_diagnosis(db, out["record"], llm, model, today.isoformat())   # 진단이 실패해도 예측 결과는 그대로 준다
+    return out
 
 
 def _spawn_thread(work: Callable[[], None]) -> None:
