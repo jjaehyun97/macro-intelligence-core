@@ -418,6 +418,10 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
     return app
 
 
+DIAGNOSIS_TRIES = 2
+DIAGNOSIS_TIMEOUT = 180.0      # 진단은 입력·출력이 길어 에이전트 호출(60초)보다 오래 걸린다
+
+
 def build_real(db: str | Path, today: str) -> dict[str, Any]:
     """수집 지표로 만든 실데이터 묶음(세계·자산시장·가계·스트레스)."""
     dates = [m["meeting_date"] for m in meetings.DocStore(db).meetings(end=today)]
@@ -434,14 +438,23 @@ def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Opt
         statement = {k: sections[k] for k in ("decision", "outlook") if k in sections}
         start = (datetime.fromisoformat(today) - timedelta(days=30)).date().isoformat()
         policies = [p for p in policyfeed.PolicyStore(db).items(start=start) if p.get("area")][:20]
-        diagnosis.run(db, build_real(db, today), record, llm, model=model, as_of=today, statement=statement, policies=policies)
-        return True
-    except diagnosis.DiagnosisError as e:        # 검증 탈락 사유는 응답 내용이 아니라 규칙 이름이라 기록해도 된다
-        logging.getLogger(__name__).warning("정책 진단 검증 실패: %s", str(e)[:200])
+        real = build_real(db, today)
+    except (sqlite3.Error, ValueError, KeyError) as e:
+        logging.getLogger(__name__).warning("정책 진단 준비 실패(%s)", type(e).__name__)
         return False
-    except (sqlite3.Error, ValueError, KeyError, RuntimeError) as e:
-        logging.getLogger(__name__).warning("정책 진단 생성 실패(%s)", type(e).__name__)
-        return False
+    for attempt in range(DIAGNOSIS_TRIES):          # LLM 호출 실패(시간 초과 등)는 한 번 더 해 본다
+        try:
+            diagnosis.run(db, real, record, llm, model=model, as_of=today, statement=statement, policies=policies)
+            return True
+        except diagnosis.DiagnosisError as e:        # 검증 탈락 사유는 응답 내용이 아니라 규칙 이름이라 기록해도 된다
+            logging.getLogger(__name__).warning("정책 진단 검증 실패: %s", str(e)[:200])
+            return False
+        except RuntimeError as e:
+            logging.getLogger(__name__).warning("정책 진단 LLM 호출 실패(%s, %d번째)", str(e)[:60], attempt + 1)
+        except (sqlite3.Error, ValueError, KeyError) as e:
+            logging.getLogger(__name__).warning("정책 진단 저장 실패(%s)", type(e).__name__)
+            return False
+    return False
 
 
 def _default_runner() -> dict[str, Any]:
@@ -462,7 +475,10 @@ def _default_runner() -> dict[str, Any]:
         pass
     llm, model, _ = make_llm(None)
     out = pipeline.run(db, llm=llm, llm_model=model, workers=6)      # 에이전트 6개의 LLM 호출을 동시에
-    write_diagnosis(db, out["record"], llm, model, today.isoformat())   # 진단이 실패해도 예측 결과는 그대로 준다
+    diag_llm, diag_model, _ = make_llm(None)                            # 진단용: 같은 모델, 더 긴 제한 시간
+    if diag_llm is not None and hasattr(diag_llm, "timeout"):
+        diag_llm.timeout = DIAGNOSIS_TIMEOUT
+    write_diagnosis(db, out["record"], diag_llm, diag_model, today.isoformat())   # 진단이 실패해도 예측 결과는 그대로 준다
     return out
 
 

@@ -155,4 +155,19 @@ def test_dashboard_carries_real_bundle_and_stored_diagnosis(tmp_path):
     assert diag["regime"] == "점검" and diag["model"] == "test-model" and diag["causes"][0]["evidence"] == ["rate.KR"]
     assert api.write_diagnosis(db, rec, lambda s, u: "엉뚱한 답", "m", today) is False           # 실패해도 이전 진단이 남는다
     assert api.write_diagnosis(db, rec, None, None, today) is False
-    assert client.get("/v1/dashboard/KR").json()["real"]["diagnosis"]["regime"] == "점검"
+    calls = []
+
+    def flaky(system, user):                       # 첫 호출은 시간 초과, 두 번째는 성공
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("LLM 호출 실패(Timeout)")
+        return raw.replace("점검", "재시도")
+
+    assert api.write_diagnosis(db, rec, flaky, "m2", today) is True and len(calls) == 2
+
+    def down(system, user):
+        calls.append(1)
+        raise RuntimeError("LLM 호출 실패(HTTP 503)")
+
+    assert api.write_diagnosis(db, rec, down, "m3", today) is False and len(calls) == 2 + api.DIAGNOSIS_TRIES
+    assert client.get("/v1/dashboard/KR").json()["real"]["diagnosis"]["regime"] == "재시도"
