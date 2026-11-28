@@ -1,0 +1,36 @@
+{
+  "name": "Macro Intelligence - API heartbeat",
+  "nodes": [
+    {
+      "id": "b1c2d3e4-0001-4000-8000-000000000001",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": {"rule": {"interval": [{"field": "hours", "hoursInterval": 1, "triggerAtMinute": 7}]}}
+    },
+    {
+      "id": "b1c2d3e4-0002-4000-8000-000000000002",
+      "name": "GET /v1/health",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0],
+      "parameters": {"method": "GET", "url": "https://211-233-203-16.sslip.io/v1/health", "options": {"timeout": 30000}}
+    },
+    {
+      "id": "b1c2d3e4-0003-4000-8000-000000000003",
+      "name": "Check status and freshness",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 0],
+      "parameters": {
+        "jsCode": "const h = $input.first().json;\nif (h.status !== 'ok') throw new Error('API status: ' + h.status);\nconst ageDays = (Date.now() - Date.parse(h.latest_vintage + 'T00:00:00+09:00')) / 86400000;\nif (!(ageDays < 2.5)) throw new Error('stale data, latest_vintage=' + h.latest_vintage);\nreturn [{ json: { ok: true, latest_vintage: h.latest_vintage, latest_run: h.latest_run, model_version: h.model_version, ageDays } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {"main": [[{"node": "GET /v1/health", "type": "main", "index": 0}]]},
+    "GET /v1/health": {"main": [[{"node": "Check status and freshness", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1", "timezone": "Asia/Seoul"}
+}
