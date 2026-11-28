@@ -85,7 +85,8 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
                today: Callable[[], str] = lambda: datetime.now(KST).date().isoformat(),
                daily_limits: Optional[dict[str, int]] = None,
                grounder: Any = _UNSET, breaker: Optional[guard.CircuitBreaker] = None,
-               refresh_cooldown: Optional[int] = None, clock: Callable[[], float] = time.monotonic) -> FastAPI:
+               refresh_cooldown: Optional[int] = None, clock: Callable[[], float] = time.monotonic,
+               spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> FastAPI:
     guard.install_log_masking()
     limits = {k: (daily_limits or {}).get(k) or guard.env_int(_DAILY_ENV[k], v) for k, v in DAILY_DEFAULTS.items()}
     ground = grounding.make_client() if grounder is _UNSET else grounder
@@ -104,7 +105,7 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
                            allow_headers=["Content-Type", "X-Macro-Secret", "X-Session-Id"])
     usage = guard.UsageCounter(db)
     cooldown = refresh_cooldown if refresh_cooldown is not None else guard.env_int("MACRO_REFRESH_COOLDOWN", 600)
-    refresh_state: dict[str, Any] = {"at": None, "record": None}
+    refresh_state: dict[str, Any] = {"at": None, "record": None, "running": False, "reason": None, "finished": None}
     refresh_lock = threading.Lock()
 
     def audit(event: str, ref: Optional[str], detail: dict[str, Any]) -> None:
@@ -248,32 +249,63 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
             items = []
         return {"days": newsfeed.by_date(items), "count": len(items)}
 
+    def _utc_now() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _refresh_wait() -> int:
+        return 0 if refresh_state["at"] is None else max(0, int(cooldown - (clock() - refresh_state["at"])))
+
+    def _refresh_work() -> None:
+        """수집·예측 1회. 잠금 밖에서 돌고 끝난 뒤에만 상태를 바꾼다. 예외는 밖으로 내보내지 않는다."""
+        rec, reason = None, "run_failed"
+        try:
+            rec, reason = runner()["record"], "ok"      # type: ignore[misc]
+        except Exception:
+            pass
+        with refresh_lock:
+            if rec is not None:
+                refresh_state["record"] = rec
+            refresh_state.update(running=False, reason=reason, finished=_utc_now())
+        if rec is not None:
+            audit("refresh", rec.get("forecast_id"), {"signal_source": rec.get("signal_source")})
+
     @app.post("/v1/refresh")
     def refresh() -> dict[str, Any]:
-        """화면의 '지금 새로 조회' 버튼. 수집·예측을 다시 돌리고 그 결과로 만든 화면 묶음을 준다.
+        """화면의 '지금 새로 조회' 버튼. 수집·예측을 다시 돌리게 하고 화면 묶음을 준다.
 
         누구나 누를 수 있으므로 전체 공용 간격(cooldown)을 둔다. 간격 안에 다시 오면 돌리지 않고 최신 결과를 준다.
+        spawn 이 있으면(운영) 실행을 백그라운드로 넘기고 바로 답한다(reason=started, running=true).
+        화면은 GET /v1/refresh/status 로 끝났는지 본 뒤 GET /v1/dashboard/KR 을 다시 읽는다.
+        spawn 이 없으면 끝날 때까지 기다렸다가 결과를 준다(reason=ok|run_failed).
         실행기가 없거나 실패해도 저장된 최신 예측으로 응답한다(refreshed=false).
         """
-        ran, reason = False, "cooldown"
+        start, reason = False, "cooldown"
         with refresh_lock:
             now = clock()
-            due = refresh_state["at"] is None or now - refresh_state["at"] >= cooldown
             if runner is None:
                 reason = "runner_unavailable"
-            elif due:
+            elif refresh_state["running"]:
+                reason = "running"
+            elif refresh_state["at"] is None or now - refresh_state["at"] >= cooldown:
                 refresh_state["at"] = now          # 실패해도 간격을 지킨다(연속 재시도로 외부 API 를 두드리지 않게)
-                try:
-                    refresh_state["record"] = runner()["record"]
-                    ran, reason = True, "ok"
-                except Exception:
-                    reason = "run_failed"
+                refresh_state["running"] = start = True
+        if start:
+            (spawn or (lambda work: work()))(_refresh_work)
+        with refresh_lock:
+            running = bool(refresh_state["running"])
+            if start:
+                reason = "started" if running else refresh_state["reason"]
             rec = refresh_state["record"] or latest()
-            wait = 0 if refresh_state["at"] is None else max(0, int(cooldown - (clock() - refresh_state["at"])))
-        if ran:
-            audit("refresh", rec.get("forecast_id"), {"signal_source": rec.get("signal_source")})
-        return {**dashboard_of(rec), "refresh": {"refreshed": ran, "reason": reason, "retryAfterSec": wait,
-                                                "servedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+            wait = _refresh_wait()
+        return {**dashboard_of(rec), "refresh": {"refreshed": start and reason == "ok", "reason": reason, "running": running,
+                                                "retryAfterSec": wait, "servedAt": _utc_now()}}
+
+    @app.get("/v1/refresh/status")
+    def refresh_status() -> dict[str, Any]:
+        """백그라운드 새로 조회가 끝났는지. lastReason 은 마지막 실행 결과(ok|run_failed), 없으면 null."""
+        with refresh_lock:
+            return {"running": bool(refresh_state["running"]), "lastReason": refresh_state["reason"],
+                    "finishedAt": refresh_state["finished"], "retryAfterSec": _refresh_wait()}
 
     @app.get("/v1/reports/latest")
     def report_latest() -> dict[str, Any]:
@@ -369,7 +401,11 @@ def _default_runner() -> dict[str, Any]:
     except (newsfeed.NewsError, sqlite3.Error):
         pass
     llm, model, _ = make_llm(None)
-    return pipeline.run(db, llm=llm, llm_model=model)
+    return pipeline.run(db, llm=llm, llm_model=model, workers=6)     # 에이전트 6개의 LLM 호출을 동시에
 
 
-app = create_app(runner=_default_runner)
+def _spawn_thread(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="macro-refresh", daemon=True).start()
+
+
+app = create_app(runner=_default_runner, spawn=_spawn_thread)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -34,15 +35,30 @@ def next_meeting(docs: meetings.DocStore, as_of: str) -> Optional[str]:
     return rows[0]["meeting_date"] if rows else None
 
 
-def build_signals(fs: dict[str, Any], documents: list[dict[str, Any]], llm: Optional[LLM], k: int) -> tuple[list[dict], str]:
-    """(에이전트 신호 6개, 신호 출처 llm|rules|mixed)."""
+def build_signals(fs: dict[str, Any], documents: list[dict[str, Any]], llm: Optional[LLM], k: int,
+                  workers: int = 1) -> tuple[list[dict], str]:
+    """(에이전트 신호 6개, 신호 출처 llm|rules|mixed).
+
+    workers > 1 이면 에이전트별 LLM 호출을 스레드로 동시에 보낸다(에이전트끼리 입력이 독립이라 결과는 같다).
+    결과 순서는 항상 AGENT_ROLES 순서다."""
+    def ask(agent: str) -> Optional[dict]:
+        feats = fs["features"].get(agent, [])
+        if llm is None or not feats:
+            return None
+        return agents.run_agent_k(agent, feats, llm, documents if agent == "centralbank" else (), k)
+
+    roles = list(agents.AGENT_ROLES)
+    if llm is not None and workers > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(roles))) as pool:
+            llm_sigs = dict(zip(roles, pool.map(ask, roles)))
+    else:
+        llm_sigs = {a: ask(a) for a in roles}
+
     out, used = [], set()
-    for agent in agents.AGENT_ROLES:
+    for agent in roles:
         feats = fs["features"].get(agent, [])
         rule = rules.signal(agent, feats)
-        sig = None
-        if llm is not None and feats:
-            sig = agents.run_agent_k(agent, feats, llm, documents if agent == "centralbank" else (), k)
+        sig = llm_sigs[agent]
         if sig is None or sig["abstain"]:
             note = [] if sig is None else ["LLM 결측 -> 규칙 기반 신호로 대체"] + sig.get("warnings", [])
             sig = {**rule, "source": "rules", "warnings": rule.get("warnings", []) + note}
@@ -56,14 +72,14 @@ def build_signals(fs: dict[str, Any], documents: list[dict[str, Any]], llm: Opti
 
 def build_record(obs: ObservationStore, docs: meetings.DocStore, *, as_of: str, now: datetime,
                  llm: Optional[LLM] = None, llm_model: Optional[str] = None, k: int = agents.DEFAULT_RUNS,
-                 params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                 params: Optional[dict[str, Any]] = None, workers: int = 1) -> dict[str, Any]:
     """as_of 시점의 예측 레코드를 만들어 봉인한다(저장은 하지 않는다)."""
     if now.tzinfo is None:
         raise ValueError("now 는 시간대가 있어야 한다")
     fs = features.build(obs, as_of)
     stmts = docs.latest_before((date.fromisoformat(as_of) + timedelta(days=1)).isoformat(), n=1)
     documents = [{"id": d["doc_id"], "date": d["doc_date"], "text": d["body"]} for d in stmts]
-    signals, source = build_signals(fs, documents, llm, k)
+    signals, source = build_signals(fs, documents, llm, k, workers)
     pressure, quality = forecast.pressure_index(signals)
     prm = params or forecast.current_params()
     probs = forecast.ordinal_probs(pressure, prm["theta_cut"], prm["theta_hold"], prm["beta"], prm["temperature"])
@@ -135,12 +151,13 @@ def alerts(current: dict[str, Any], previous: Optional[dict[str, Any]]) -> list[
 
 
 def run(db_path: str | Path, *, now: Optional[datetime] = None, llm: Optional[LLM] = None,
-        llm_model: Optional[str] = None, k: int = agents.DEFAULT_RUNS, freeze_dir: Optional[Path] = None) -> dict[str, Any]:
+        llm_model: Optional[str] = None, k: int = agents.DEFAULT_RUNS, freeze_dir: Optional[Path] = None,
+        workers: int = 1) -> dict[str, Any]:
     """예측을 만들어 저장하고 {record, alerts, stored, frozen_path} 를 돌려준다. 같은 날 다시 돌리면 저장을 건너뛴다."""
     now = now or datetime.now(timezone.utc)
     as_of = now.astimezone(KST).date().isoformat()
     obs, docs = ObservationStore(db_path), meetings.DocStore(db_path)
-    record = build_record(obs, docs, as_of=as_of, now=now, llm=llm, llm_model=llm_model, k=k)
+    record = build_record(obs, docs, as_of=as_of, now=now, llm=llm, llm_model=llm_model, k=k, workers=workers)
     previous = latest_records(db_path, limit=1, before=as_of)
     try:
         freeze.SnapshotStore(db_path).append(record)

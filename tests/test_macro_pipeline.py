@@ -123,3 +123,32 @@ def test_latest_records_empty_db_and_naive_now_rejected(tmp_path, db):
     assert pipeline.latest_records(tmp_path / "empty.sqlite3") == []
     with pytest.raises(ValueError):
         pipeline.build_record(ObservationStore(db), meetings.DocStore(db), as_of=AS_OF, now=datetime(2026, 11, 25))
+
+
+def test_parallel_workers_give_same_signals_in_same_order(db):
+    """workers>1 은 호출만 동시에 보낸다. 결과와 순서는 순차 실행과 같아야 한다. 한 에이전트가 터져도 나머지는 산다."""
+    import threading
+    import time
+    threads = set()
+
+    def llm(system, user):
+        threads.add(threading.get_ident())
+        time.sleep(0.05)                    # 호출이 겹치게 해서 스레드 수 확인이 운에 좌우되지 않게 한다
+        if "'labor'" in system:
+            raise RuntimeError("boom")
+        fid = "KR_CPI.yoy" if "'inflation'" in system else json.loads(user.split("<features>")[1].split("</features>")[0])[0]["id"]
+        return reply("HAWKISH", 0.6, fid)
+
+    def build(workers):
+        return pipeline.build_record(ObservationStore(db), meetings.DocStore(db), as_of=AS_OF, now=NOW, llm=llm,
+                                     llm_model="m", k=1, params=PRIOR, workers=workers)
+
+    seq = build(1)
+    threads.clear()
+    par = build(6)
+    assert [s["agent"] for s in par["agent_signals"]] == [s["agent"] for s in seq["agent_signals"]]
+    assert par["agent_signals"] == seq["agent_signals"] and par["probs"] == seq["probs"]
+    assert {s["agent"]: s["source"] for s in par["agent_signals"]}["labor"] == "rules"     # 실패한 에이전트만 규칙으로
+    assert len(threads) > 1                                                                 # 실제로 여러 스레드에서 불렸다
+    rules_only = pipeline.build_record(ObservationStore(db), meetings.DocStore(db), as_of=AS_OF, now=NOW, params=PRIOR, workers=6)
+    assert rules_only["signal_source"] == "rules"                                           # LLM 없으면 workers 는 무시

@@ -192,3 +192,44 @@ def test_refresh_without_runner_or_on_failure_serves_latest(db):
 
 def test_refresh_is_post_only(db):
     assert client(db).get("/v1/refresh").status_code == 405
+
+
+def test_refresh_in_background_reports_started_running_then_status(db):
+    """운영 구성(spawn 있음): 바로 답하고, 도는 중에는 다시 시작하지 않으며, 끝나면 status 와 dashboard 에 반영된다."""
+    rec = pipeline.latest_records(db, limit=1)[0]
+    pending, calls = [], []
+
+    def runner():
+        calls.append(1)
+        return {"record": {**rec, "run_id": "run-bg"}, "stored": False, "alerts": []}
+
+    c = client(db, runner=runner, refresh_cooldown=600, clock=lambda: 50.0, spawn=pending.append)
+    assert c.get("/v1/refresh/status").json() == {"running": False, "lastReason": None, "finishedAt": None, "retryAfterSec": 0}
+    first = c.post("/v1/refresh").json()
+    assert first["refresh"]["reason"] == "started" and first["refresh"]["running"] is True and first["refresh"]["refreshed"] is False
+    assert first["asOf"]["runId"] == rec["run_id"] and calls == []                 # 아직 안 돌았다: 저장된 최신 결과를 준다
+    again = c.post("/v1/refresh").json()["refresh"]
+    assert again["reason"] == "running" and again["running"] is True and len(pending) == 1   # 중복 실행 없음
+    assert c.get("/v1/refresh/status").json()["running"] is True
+    pending.pop()()                                                                 # 백그라운드 작업 완료
+    st = c.get("/v1/refresh/status").json()
+    assert st["running"] is False and st["lastReason"] == "ok" and st["finishedAt"].endswith("Z") and st["retryAfterSec"] == 600
+    after = c.post("/v1/refresh").json()
+    assert after["refresh"]["reason"] == "cooldown" and after["asOf"]["runId"] == "run-bg" and calls == [1]
+
+
+def test_refresh_background_failure_keeps_latest_and_hides_error(db):
+    stored = pipeline.latest_records(db, limit=1)[0]["run_id"]
+    pending = []
+
+    def boom():
+        raise RuntimeError("secret-token-abc")
+
+    c = client(db, runner=boom, refresh_cooldown=600, clock=lambda: 5.0, spawn=pending.append)
+    assert c.post("/v1/refresh").json()["refresh"]["reason"] == "started"
+    pending.pop()()                                                                 # 예외가 밖으로 새지 않는다
+    st = c.get("/v1/refresh/status")
+    assert st.json()["lastReason"] == "run_failed" and st.json()["running"] is False and "secret" not in st.text
+    res = c.post("/v1/refresh")
+    assert res.json()["refresh"]["reason"] == "cooldown" and res.json()["asOf"]["runId"] == stored and "secret" not in res.text
+    assert c.post("/v1/refresh/status").status_code == 405
