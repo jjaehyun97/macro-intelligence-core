@@ -337,7 +337,7 @@ def _verdict(score: Mapping[str, Optional[Mapping[str, Any]]]) -> str:
 
 
 SELECTION_NOTE = ("이 설정은 자기개선 루프가 전체 이력의 워크포워드 점수가 가장 좋은 후보로 고른 것입니다. 그래서 이 대상의 "
-                  "워크포워드 점수에는 설정 선택이 들어가 있어 순수한 표본 외 점수가 아닙니다. 선택일 뒤에 낸 예측만의 점수(scoreAfter)가 "
+                  "워크포워드 점수에는 설정 선택이 들어가 있어 순수한 표본 외 점수가 아닙니다. 선택일 뒤에 낸 예측만의 점수가 "
                   "표본 외 점수이고, 그 예측의 결과가 확정돼야 채워집니다.")
 
 
@@ -444,7 +444,7 @@ def build_targets(obs: Any, as_of: str, configs: Optional[Mapping[str, Mapping[s
         return None
     selected = [x["name"] for x in items if x["selection"]]
     extra = [f"{'·'.join(selected)}의 설정은 자기개선 루프가 전체 이력 점수로 골랐습니다. 그 대상의 워크포워드 점수는 순수한 표본 외 "
-             "점수가 아니며, 선택일 뒤 시점만의 점수를 selection.scoreAfter 에 따로 싣습니다."] if selected else []
+             "점수가 아니며, 선택일 뒤 시점만의 점수를 따로 싣습니다."] if selected else []
     return {
         "asOf": as_of, "isBaseline": True, "horizonDays": dict(H_DAYS), "targets": items,
         "rule": {"minSamples": MIN_SAMPLES, "smoothing": ALPHA, "shrinkDays": SHRINK_DAYS, "recentDays": RECENT_DAYS,
@@ -454,12 +454,12 @@ def build_targets(obs: Any, as_of: str, configs: Optional[Mapping[str, Mapping[s
                   "경제 지표나 뉴스를 보고 판단하는 전망 모형이 아닙니다.",
         "scoreMethod": "워크포워드 채점: 과거 시점마다 그때까지 끝난 구간만으로 확률을 내고 그 뒤 실제 결과와 비교했습니다. "
                        "RPS·Brier 는 낮을수록 좋습니다. 무변화 기준은 보합 100%, 무작위 기준은 세 구간 1/3씩입니다.",
-        "caveats": ["하루 간격으로 센 구간은 서로 겹칩니다. 독립 표본 수는 건수가 아니라 nIndependent(기간 길이로 나눈 값)에 가깝습니다.",
-                    "과거 분포가 앞으로도 같다는 보장이 없습니다. 급변기에는 기준선이 무변화·무작위 기준보다 못할 수 있고, 그 경우 score 에 그대로 나옵니다.",
-                    "한국은행 기준금리는 따로 전망 모형이 있습니다. 여기의 BOK 는 그 모형과 견줄 기준선입니다.",
+        "caveats": ["하루 간격으로 센 구간은 서로 겹칩니다. 독립 표본 수는 건수가 아니라 건수를 기간 길이로 나눈 값에 가깝습니다.",
+                    "과거 분포가 앞으로도 같다는 보장이 없습니다. 급변기에는 기준선이 무변화·무작위 기준보다 못할 수 있고, 그 경우 채점 결과에 그대로 나옵니다.",
+                    "한국은행 기준금리는 따로 전망 모형이 있습니다. 여기의 한국은행 기준금리 항목은 그 모형과 견줄 기준선입니다.",
                     "값은 현재 시점에 저장된 수치로 계산했습니다(시세·정책금리는 사후 수정이 거의 없습니다).",
-                    "정책금리의 한 줄 요약(headline)은 실제로 센 비율이고, 확률은 그 비율을 전체 빈도 쪽으로 보정한 값이라 서로 다릅니다. "
-                    "구간 수가 많아도 독립 사례는 금리 변경·방향 전환 횟수(detail 의 changes·turns)에 가깝습니다.", *extra],
+                    "정책금리의 한 줄 요약은 실제로 센 비율이고, 확률은 그 비율을 전체 빈도 쪽으로 보정한 값이라 서로 다릅니다. "
+                    "구간 수가 많아도 독립 사례는 금리 변경·방향 전환 횟수에 가깝습니다.", *extra],
     }
 
 
@@ -549,7 +549,7 @@ def build_transmission(obs: Any, as_of: str, meeting_dates: Sequence[str] = ()) 
         "sinceLastChange": {"since": last[0].isoformat(), "stages": _since(obs, as_of, last[0])},
         "sinceCycleStart": None if len(run) == 1 else {"since": first[0].isoformat(), "stages": _since(obs, as_of, first[0])},
         "rule": "변경 전 값은 변경일 전에 끝난 마지막 기간의 값입니다. 변경 뒤 값은 일간 지표는 변경일 이후 최신값, "
-                "월·분기 지표는 변경일 뒤에 시작한 기간의 최신값입니다. 그런 값이 아직 없으면 변화를 내지 않습니다(no_data_after).",
+                "월·분기 지표는 변경일 뒤에 시작한 기간의 최신값입니다. 그런 값이 아직 없으면 변화를 내지 않고 '발표 전'으로 둡니다.",
         "note": "각 지표의 발표값을 변경 전후로 비교한 사실입니다. 같은 기간의 다른 요인(대외 금리, 규제, 경기)을 구분하지 않으므로 "
                 "기준금리 변경의 효과라고 단정할 수 없습니다. 월·분기 통계는 변경 뒤 값이 나오기까지 1~3개월 걸립니다.",
     }

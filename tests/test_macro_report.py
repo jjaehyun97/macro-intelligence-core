@@ -200,3 +200,13 @@ def test_rate_question_uses_recent_search_when_given():
     why = report.answer("왜 긴축 쪽이야?", RECORD, search=lambda q: old, recent_search=lambda q: new)
     assert "옛 결정문" in titles(why) and "최신 결정문" not in titles(why)        # 다른 질문은 관련도 순 그대로
     assert "옛 결정문" in titles(report.answer("금리 내려?", RECORD, search=lambda q: old))   # 없으면 기존 동작
+
+
+def test_agent_rationale_shows_feature_names_not_internal_ids():
+    """리포트의 에이전트 근거 문장에 피처 id 가 그대로 나가지 않는다(봉인 기록은 그대로 두고 응답에서만 바꾼다)."""
+    rec = {**RECORD, "agent_signals": [{**RECORD["agent_signals"][0], "rationale": "KR_CPI.yoy 2.82 가 목표를 웃돈다"},
+                                       *RECORD["agent_signals"][1:]]}
+    lines = report._agent_lines(rec)
+    assert lines[0]["rationale"] == "소비자물가 전년동기비 2.82 가 목표를 웃돈다"
+    assert lines[1]["rationale"] == "" and lines[2]["rationale"] == ""
+    assert rec["agent_signals"][0]["rationale"] == "KR_CPI.yoy 2.82 가 목표를 웃돈다"       # 입력 기록은 건드리지 않는다

@@ -11,7 +11,12 @@
 - MACRO_ASK_DAILY_SESSION / MACRO_ASK_DAILY_IP / MACRO_ASK_DAILY_TOTAL : 질의응답 일일 상한(기본 50 / 200 / 5000)
 - MACRO_GROUNDING_DAILY : 웹 검색 보조(유료 호출)의 일일 상한(기본 100)
 - MACRO_GROUNDING_URL / MACRO_GROUNDING_SECRET : 웹 검색 보조 브리지. 없으면 기능이 꺼진다(grounding.py)
-- MACRO_REFRESH_COOLDOWN : `/v1/refresh` 가 수집·예측을 다시 돌리는 최소 간격(초, 기본 600)
+- MACRO_REFRESH_COOLDOWN : `/v1/refresh` 가 수집을 다시 돌리는 최소 간격(초, 기본 600)
+- MACRO_REFRESH_DAILY   : `/v1/refresh` 가 하루(KST)에 수집을 다시 돌리는 횟수 상한(기본 6, 개발자가 정한 값). 넘으면 429
+- MACRO_API_DOCS        : `0`(또는 false·off·no)이면 `/v1/docs`·`/v1/openapi.json`·`/redoc` 을 끈다. 없으면 켜 둔다(기본)
+
+공식 예측: 그날의 예측 기록은 실행 훅(`/v1/hooks/run`, 시크릿 필요)만 저장한다. 누구나 누를 수 있는 `/v1/refresh` 는
+지표·뉴스·정책 발표만 다시 수집하고 예측·진단(LLM)은 돌리지 않는다. 그래서 모든 응답의 예측은 저장된 기록 하나에서 나온다.
 
 보안: 모든 조회는 매개변수 바인딩을 쓰고, 식별자는 카탈로그·형식 검사로 제한한다.
 오류 응답에는 내부 경로·예외 메시지를 넣지 않는다.
@@ -79,6 +84,13 @@ DAILY_DEFAULTS = {"session": 50, "ip": 200, "total": 5000, "grounding": 100}
 _DAILY_ENV = {"session": "MACRO_ASK_DAILY_SESSION", "ip": "MACRO_ASK_DAILY_IP", "total": "MACRO_ASK_DAILY_TOTAL",
               "grounding": "MACRO_GROUNDING_DAILY"}
 _UNSET: Any = object()
+REFRESH_DAILY_DEFAULT = 6      # '지금 새로 조회'가 하루에 수집을 다시 돌리는 횟수 상한. 공식 기준이 아니라 개발자가 정한 값이다
+DOCS_ENV = "MACRO_API_DOCS"
+
+
+def docs_enabled() -> bool:
+    """API 문서 경로(/v1/docs, /v1/openapi.json, /redoc)를 열어 둘지. 환경변수가 0·false·off·no 일 때만 끈다."""
+    return guard.env_str(DOCS_ENV, "1").lower() not in ("0", "false", "off", "no")
 
 
 def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[str | Path] = None,
@@ -88,7 +100,11 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
                daily_limits: Optional[dict[str, int]] = None,
                grounder: Any = _UNSET, breaker: Optional[guard.CircuitBreaker] = None,
                refresh_cooldown: Optional[int] = None, clock: Callable[[], float] = time.monotonic,
-               spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> FastAPI:
+               spawn: Optional[Callable[[Callable[[], None]], None]] = None,
+               refresh_runner: Optional[Callable[[], Any]] = None, refresh_daily: Optional[int] = None,
+               now: Callable[[], datetime] = lambda: datetime.now(KST), api_docs: Optional[bool] = None) -> FastAPI:
+    """runner 는 실행 훅(공식 일일 실행: 수집 → 예측 저장 → 진단 → 학습)이, refresh_runner 는 '지금 새로 조회'(수집만)가 쓴다.
+    둘은 서로 대신하지 않는다. refresh_runner 가 없으면 새로 조회는 아무것도 돌리지 않고 저장된 최신 결과만 준다."""
     guard.install_log_masking()
     limits = {k: (daily_limits or {}).get(k) or guard.env_int(_DAILY_ENV[k], v) for k, v in DAILY_DEFAULTS.items()}
     ground = grounding.make_client() if grounder is _UNSET else grounder
@@ -101,13 +117,17 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
     origins = cors_origins if cors_origins is not None else [
         o.strip() for o in os.getenv("MACRO_CORS_ORIGINS", "").split(",") if o.strip()]
 
-    app = FastAPI(title="Macro Intelligence API", version="1.0", docs_url="/v1/docs", openapi_url="/v1/openapi.json")
+    if api_docs if api_docs is not None else docs_enabled():
+        app = FastAPI(title="Macro Intelligence API", version="1.0", docs_url="/v1/docs", openapi_url="/v1/openapi.json")
+    else:          # 문서 경로를 모두 끈다(openapi 가 없으면 /v1/docs·/redoc 도 생기지 않는다)
+        app = FastAPI(title="Macro Intelligence API", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
                            allow_headers=["Content-Type", "X-Macro-Secret", "X-Session-Id"])
     usage = guard.UsageCounter(db)
     cooldown = refresh_cooldown if refresh_cooldown is not None else guard.env_int("MACRO_REFRESH_COOLDOWN", 600)
-    refresh_state: dict[str, Any] = {"at": None, "record": None, "running": False, "reason": None, "finished": None}
+    refresh_cap = refresh_daily if refresh_daily is not None else guard.env_int("MACRO_REFRESH_DAILY", REFRESH_DAILY_DEFAULT)
+    refresh_state: dict[str, Any] = {"at": None, "running": False, "reason": None, "finished": None}
     refresh_lock = threading.Lock()
 
     def audit(event: str, ref: Optional[str], detail: dict[str, Any]) -> None:
@@ -138,6 +158,7 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         return meetings.DocStore(db)
 
     def latest() -> dict[str, Any]:
+        """저장된 최신 예측(공식 기록). 모든 응답이 이 기록 하나에서 확률을 읽는다."""
         recs = pipeline.latest_records(db, limit=1)
         if not recs:
             raise HTTPException(503, detail={"error": "no_forecast", "message": "아직 생성된 예측이 없습니다."})
@@ -165,19 +186,25 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
 
     @app.get("/v1/health/tools")
     def health_tools() -> dict[str, Any]:
-        """7대 지원 도구 상태. 도구가 죽어 있어도 이 API 는 200 을 준다(코어 비종속)."""
-        return {"tools": integrations.health()}
+        """7대 지원 도구 상태. 도구가 죽어 있어도 이 API 는 200 을 준다(코어 비종속).
+        누구나 볼 수 있는 경로라 도구마다 되는지(ok)와 상태(ok|error)만 낸다. 실패 사유(예외 이름 등)는 서버 로그에만 남는다."""
+        return {"tools": {name: {"ok": bool(t.get("ok")), "status": "ok" if t.get("ok") else "error"}
+                          for name, t in integrations.health().items()}}
 
     @app.get("/v1/forecasts/latest")
     def forecast_latest() -> dict[str, Any]:
         rec = latest()
-        return {**{k: v for k, v in rec.items() if k != "inputs"}, "stale": stale(rec), "disclaimers": views.DISCLAIMERS}
+        return {**{k: v for k, v in rec.items() if k != "inputs"}, "stale": stale(rec), "disclaimers": views.DISCLAIMERS,
+                "official": True, "stored_at": rec.get("created_at")}
 
     @app.get("/v1/forecasts/history")
     def forecast_history(limit: int = Query(30, ge=1, le=200)) -> dict[str, Any]:
+        """저장된 예측 이력. 저장된 기록이 곧 그날의 공식 예측이므로 official 은 항상 true 이고 stored_at 은 저장 시각이다."""
         keys = ("forecast_id", "meeting_date", "inputs_vintage", "created_at", "probs", "crisis_prob", "pressure_index",
                 "signal_source", "model_version", "payload_hash")
-        return {"items": [{k: r.get(k) for k in keys} for r in pipeline.latest_records(db, limit=limit)]}
+        return {"items": [{**{k: r.get(k) for k in keys}, "official": True, "stored_at": r.get("created_at"),
+                           "signal_source_label": views.SIGNAL_SOURCE_LABELS.get(str(r.get("signal_source")))}
+                          for r in pipeline.latest_records(db, limit=limit)]}
 
     @app.get("/v1/agents/latest")
     def agents_latest() -> dict[str, Any]:
@@ -254,11 +281,11 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         real = real_cache["value"]
         if real is None:
             return None
-        try:
-            diag = diagnosis.DiagnosisStore(db).latest(today())
+        try:      # 인용한 모형 확률이 그날 저장된 예측과 다른 진단은 내보내지 않는다(diagnosis.latest_view)
+            diag = diagnosis.latest_view(db, today())
         except sqlite3.Error:
             diag = None
-        return {**real, "diagnosis": diag, "learning": learning_view(db, today())}
+        return {**real, "diagnosis": diag, "learning": learning_view(db, today()), "policy": policy_view(db, today())}
 
     def dashboard_of(rec: dict[str, Any]) -> dict[str, Any]:
         out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
@@ -283,60 +310,88 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
     def _utc_now() -> str:
         return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _refresh_wait() -> int:
-        return 0 if refresh_state["at"] is None else max(0, int(cooldown - (clock() - refresh_state["at"])))
+    def _refresh_used() -> int:
+        """오늘(KST) 새로 조회가 수집을 다시 돌린 횟수. 세지 못하면 상한에 닿은 것으로 본다(장애로 한도가 풀리지 않게)."""
+        try:
+            return usage.count(today(), "refresh", "all")
+        except sqlite3.Error:
+            return refresh_cap
+
+    def _refresh_limits() -> dict[str, Any]:
+        """다음에 다시 돌릴 수 있을 때까지 남은 시간. 간격(cooldown)과 일일 상한을 함께 본다.
+        상한에 닿았으면 다음 날 0시(KST)까지 기다려야 한다. 잠금을 쥔 채로 부른다."""
+        used = _refresh_used()
+        wait = 0 if refresh_state["at"] is None else max(0, int(cooldown - (clock() - refresh_state["at"])))
+        if used >= refresh_cap:
+            midnight = datetime.fromisoformat(today()).replace(tzinfo=KST) + timedelta(days=1)
+            wait = max(wait, 1, int((midnight - now()).total_seconds()))
+        at = (now() + timedelta(seconds=wait)).astimezone(KST).isoformat(timespec="seconds") if wait else None
+        return {"retryAfterSec": wait, "nextAllowedAt": at, "dailyLimit": refresh_cap, "dailyUsed": used}
 
     def _refresh_work() -> None:
-        """수집·예측 1회. 잠금 밖에서 돌고 끝난 뒤에만 상태를 바꾼다. 예외는 밖으로 내보내지 않는다."""
-        rec, reason = None, "run_failed"
+        """수집 1회. 잠금 밖에서 돌고 끝난 뒤에만 상태를 바꾼다. 예외는 밖으로 내보내지 않는다."""
+        summary, reason = None, "run_failed"
         try:
-            rec, reason = runner()["record"], "ok"      # type: ignore[misc]
+            summary, reason = refresh_runner(), "ok"      # type: ignore[misc]
         except Exception:
             pass
         with refresh_lock:
-            if rec is not None:
-                refresh_state["record"] = rec
             refresh_state.update(running=False, reason=reason, finished=_utc_now())
-        if rec is not None:
-            audit("refresh", rec.get("forecast_id"), {"signal_source": rec.get("signal_source")})
+        if reason == "ok":
+            collected = summary.get("collected") if isinstance(summary, dict) else None
+            audit("refresh", None, {"scope": "collect", **({"collected": collected} if isinstance(collected, dict) else {})})
 
     @app.post("/v1/refresh")
     def refresh() -> dict[str, Any]:
-        """화면의 '지금 새로 조회' 버튼. 수집·예측을 다시 돌리게 하고 화면 묶음을 준다.
+        """화면의 '지금 새로 조회' 버튼. 지표·뉴스·정책 발표를 다시 수집하게 하고 화면 묶음을 준다.
 
-        누구나 누를 수 있으므로 전체 공용 간격(cooldown)을 둔다. 간격 안에 다시 오면 돌리지 않고 최신 결과를 준다.
+        예측은 다시 만들지 않는다. 응답의 예측은 언제나 저장된 공식 기록이다(그날의 예측 자리는 실행 훅만 채운다).
+        누구나 누를 수 있으므로 전체 공용 간격(cooldown)과 일일 상한을 함께 둔다.
+        - 간격 안에 다시 오면 돌리지 않고 최신 결과를 준다(200, reason=cooldown).
+        - 간격은 지났는데 오늘 상한을 다 썼으면 429 와 다음 가능 시각(retryAfterSec, nextAllowedAt, Retry-After 헤더)을 준다.
         spawn 이 있으면(운영) 실행을 백그라운드로 넘기고 바로 답한다(reason=started, running=true).
         화면은 GET /v1/refresh/status 로 끝났는지 본 뒤 GET /v1/dashboard/KR 을 다시 읽는다.
         spawn 이 없으면 끝날 때까지 기다렸다가 결과를 준다(reason=ok|run_failed).
         실행기가 없거나 실패해도 저장된 최신 예측으로 응답한다(refreshed=false).
         """
-        start, reason = False, "cooldown"
+        start, reason, limited = False, "cooldown", None
         with refresh_lock:
-            now = clock()
-            if runner is None:
+            tick = clock()
+            if refresh_runner is None:
                 reason = "runner_unavailable"
             elif refresh_state["running"]:
                 reason = "running"
-            elif refresh_state["at"] is None or now - refresh_state["at"] >= cooldown:
-                refresh_state["at"] = now          # 실패해도 간격을 지킨다(연속 재시도로 외부 API 를 두드리지 않게)
-                refresh_state["running"] = start = True
+            elif refresh_state["at"] is None or tick - refresh_state["at"] >= cooldown:
+                if _refresh_used() < refresh_cap:
+                    try:                                 # 먼저 세고 돌린다. 실패한 실행도 횟수에 든다
+                        start = usage.hit(today(), "refresh", "all", refresh_cap)
+                    except sqlite3.Error:
+                        start = False                    # 세지 못하면 돌리지 않는다(장애로 한도가 풀리지 않게)
+                if start:
+                    refresh_state["at"] = tick           # 실패해도 간격을 지킨다(연속 재시도로 외부 API 를 두드리지 않게)
+                    refresh_state["running"] = True
+                else:
+                    limited = _refresh_limits()
+        if limited is not None:
+            limited["retryAfterSec"] = max(1, limited["retryAfterSec"])
+            raise HTTPException(429, headers={"Retry-After": str(limited["retryAfterSec"])}, detail={
+                "error": "refresh_daily_limit", "message": "오늘 새로 조회 횟수가 한도에 도달했습니다. 내일 다시 이용해 주세요.", **limited})
         if start:
             (spawn or (lambda work: work()))(_refresh_work)
         with refresh_lock:
             running = bool(refresh_state["running"])
             if start:
                 reason = "started" if running else refresh_state["reason"]
-            rec = refresh_state["record"] or latest()
-            wait = _refresh_wait()
-        return {**dashboard_of(rec), "refresh": {"refreshed": start and reason == "ok", "reason": reason, "running": running,
-                                                "retryAfterSec": wait, "servedAt": _utc_now()}}
+            limits = _refresh_limits()
+        return {**dashboard_of(latest()), "refresh": {"refreshed": start and reason == "ok", "reason": reason, "running": running,
+                                                     "servedAt": _utc_now(), "scope": "collect", **limits}}
 
     @app.get("/v1/refresh/status")
     def refresh_status() -> dict[str, Any]:
         """백그라운드 새로 조회가 끝났는지. lastReason 은 마지막 실행 결과(ok|run_failed), 없으면 null."""
         with refresh_lock:
             return {"running": bool(refresh_state["running"]), "lastReason": refresh_state["reason"],
-                    "finishedAt": refresh_state["finished"], "retryAfterSec": _refresh_wait()}
+                    "finishedAt": refresh_state["finished"], **_refresh_limits()}
 
     @app.get("/v1/reports/latest")
     def report_latest() -> dict[str, Any]:
@@ -404,7 +459,9 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
 
     @app.post("/v1/hooks/run")
     def hook_run(x_macro_secret: Optional[str] = Header(None)) -> dict[str, Any]:
-        """스케줄러(n8n)가 수집·예측을 깨우는 훅. 공유 시크릿이 맞아야 한다(LLM 비용 보호)."""
+        """스케줄러(cron·n8n)가 수집·예측을 깨우는 훅. 공유 시크릿이 맞아야 한다(LLM 비용 보호).
+        그날의 공식 예측을 저장하는 유일한 API 경로다. 응답의 probs 는 언제나 저장된 기록의 값이다
+        (오늘 기록이 이미 있으면 다시 만들지 않고 stored=false 로 그 기록을 준다)."""
         if not secret:
             raise HTTPException(503, detail={"error": "hook_disabled", "message": "실행 훅이 설정되지 않았습니다."})
         if not x_macro_secret or not hmac.compare_digest(x_macro_secret.encode(), secret.encode()):
@@ -415,6 +472,7 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         rec = out["record"]
         return {"forecast_id": rec["forecast_id"], "stored": out["stored"], "probs": rec["probs"],
                 "alerts": out["alerts"], "signal_source": rec["signal_source"],
+                "official": bool(out.get("official", True)), "stored_at": rec.get("created_at"),
                 **({"after": out["after"]} if "after" in out else {})}       # 진단·학습 주기·도구 동기화 요약(일일 로그용)
 
     return app
@@ -427,12 +485,24 @@ DIAGNOSIS_TIMEOUT = 180.0      # 진단은 입력·출력이 길어 에이전트
 def build_real(db: str | Path, today: str) -> dict[str, Any]:
     """수집 지표로 만든 실데이터 묶음(세계·자산시장·가계·스트레스·직업군·기준선·전파 경로·시나리오).
     기준선은 자기개선 루프가 등록한 운영 설정을 쓴다(없으면 기본 설정). 점수로 고른 설정이면 그 선택일도 함께 넘긴다."""
-    dates = [m["meeting_date"] for m in meetings.DocStore(db).meetings(end=today)]
+    docs = meetings.DocStore(db)
+    dates = [m["meeting_date"] for m in docs.meetings(end=today)]
+    upcoming = [m["meeting_date"] for m in docs.meetings(start=today)]       # 앞으로의 금통위(세계 현황의 다음 회의일)
     try:
         configs, selections = learning.active_configs(db), learning.active_selections(db)
     except (sqlite3.Error, ValueError, KeyError, TypeError):
         configs, selections = {}, {}
-    return realviews.build(ObservationStore(db), today, dates, configs=configs, selections=selections)
+    return realviews.build(ObservationStore(db), today, dates, configs=configs, selections=selections, upcoming=upcoming)
+
+
+def policy_view(db: str | Path, today: str) -> Optional[dict[str, Any]]:
+    """정책 발표 묶음(real.policy): 한국은행 결정문의 전망 수정폭과 최근 결정문·FOMC 성명의 본문 발췌.
+    저장된 발표를 읽기만 한다. 읽지 못하거나 실을 것이 없으면 None(다른 묶음은 그대로 나간다)."""
+    start = (datetime.fromisoformat(today) - timedelta(days=realviews.POLICY_WINDOW_DAYS)).date().isoformat()
+    try:
+        return realviews.policy(policyfeed.PolicyStore(db).items(start=start), today)
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
+        return None
 
 
 def learning_view(db: str | Path, today: str) -> Optional[dict[str, Any]]:
@@ -512,7 +582,8 @@ def after_run(db: str | Path, today: str) -> dict[str, Any]:
 
 
 def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Optional[str], today: str) -> bool:
-    """실제 지표·의결문·정책 발표로 정책 진단을 만들어 저장한다. 만들지 못하면 False(이전 진단이 남는다)."""
+    """실제 지표·의결문·정책 발표로 정책 진단을 만들어 저장한다. 만들지 못하면 False(이전 진단이 남는다).
+    record 는 그날 저장된 공식 예측이어야 한다(pipeline.run 의 record). 진단 문장의 모형 확률은 이 기록에서만 나온다."""
     if llm is None:
         return False
     try:
@@ -520,7 +591,8 @@ def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Opt
         sections = meetings.statement_brief(docs[0]["body"])["sections"] if docs else {}
         statement = {k: sections[k] for k in ("decision", "outlook") if k in sections}
         start = (datetime.fromisoformat(today) - timedelta(days=30)).date().isoformat()
-        policies = [p for p in policyfeed.PolicyStore(db).items(start=start) if p.get("area")][:20]
+        # 한국은행 통계 보도자료(kind=stats)는 정책 발표가 아니라 뺀다(넣으면 제목 20건에서 정부 발표가 밀려난다)
+        policies = [p for p in policyfeed.PolicyStore(db).items(start=start) if p.get("area") and p.get("kind") != "stats"][:20]
         real = build_real(db, today)
     except (sqlite3.Error, ValueError, KeyError) as e:
         logging.getLogger(__name__).warning("정책 진단 준비 실패(%s)", type(e).__name__)
@@ -540,23 +612,46 @@ def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Opt
     return False
 
 
-def _default_runner() -> dict[str, Any]:
-    """수집 -> 회의 일정 갱신 -> 예측 -> 정책 진단 -> 자기개선 주기 -> (MACRO_TOOLSYNC=1 일 때만) 지원 도구 동기화.
-    LLM 이 없으면 규칙 기반 신호로 돈다."""
+NEXT_YEAR_FROM_MONTH = 11      # 이 달부터는 다음 해 금통위 일정도 함께 확인한다(개발자가 정한 값)
+
+
+def meeting_years(today: Any) -> list[int]:
+    """회의 일정을 받을 연도. 연말에는 다음 해 것도 본다: 올해 회의가 모두 끝나면 다음 회의는 다음 해 일정에 있고,
+    한국은행이 그 일정을 올리는 날 바로 받아야 예측 대상 회의일과 '다음 회의'가 채워진다. 아직 안 올라왔으면 0건이다."""
+    return [today.year] + ([today.year + 1] if today.month >= NEXT_YEAR_FROM_MONTH else [])
+
+
+def collect_inputs(db: str | Path, today: Any) -> dict[str, int]:
+    """지표 수집 -> 회의 일정 갱신 -> 뉴스 -> 정책 발표. 공식 일일 실행과 '지금 새로 조회'가 함께 쓴다.
+    LLM 을 부르지 않고 예측 기록도 건드리지 않는다. 돌려주는 값은 지표 수집 건수(ok·total)다."""
     from . import collect
-    from .llm import make_llm
-    db = Path(os.getenv("MACRO_DB_PATH") or ROOT / "data" / "macro.sqlite3")
-    today = datetime.now(KST).date()
-    collect.run(ObservationStore(db), start=None, today=today)
-    meetings.sync(meetings.DocStore(db), [today.year])
+    res = collect.run(ObservationStore(db), start=None, today=today)
+    meetings.sync(meetings.DocStore(db), meeting_years(today))
     try:
-        newsfeed.sync(newsfeed.NewsStore(db))          # 뉴스가 실패해도 예측은 계속한다
+        newsfeed.sync(newsfeed.NewsStore(db))          # 뉴스가 실패해도 계속한다
     except (newsfeed.NewsError, sqlite3.Error):
         pass
     try:
-        policyfeed.sync(policyfeed.PolicyStore(db))    # 정책 발표 목록. 실패해도 예측은 계속한다
+        policyfeed.sync(policyfeed.PolicyStore(db))    # 정책 발표 목록. 실패해도 계속한다
     except sqlite3.Error:
         pass
+    return {"ok": sum(1 for r in res if r.get("ok")), "total": len(res)}
+
+
+def _db_path() -> Path:
+    return Path(os.getenv("MACRO_DB_PATH") or ROOT / "data" / "macro.sqlite3")
+
+
+def _default_runner() -> dict[str, Any]:
+    """공식 일일 실행(실행 훅): 수집 -> 회의 일정 갱신 -> 예측 -> 정책 진단 -> 자기개선 주기
+    -> (MACRO_TOOLSYNC=1 일 때만) 지원 도구 동기화. LLM 이 없으면 규칙 기반 신호로 돈다.
+
+    그날의 공식 예측은 여기서만 저장된다. 오늘 기록이 이미 있으면 pipeline.run 이 그 기록을 그대로 돌려주므로,
+    진단은 언제나 저장된 기록의 확률을 인용한다."""
+    from .llm import make_llm
+    db = _db_path()
+    today = datetime.now(KST).date()
+    collect_inputs(db, today)
     llm, model, _ = make_llm(None)
     out = pipeline.run(db, llm=llm, llm_model=model, workers=6)      # 에이전트 6개의 LLM 호출을 동시에
     diag_llm, diag_model, _ = make_llm(None)                            # 진단용: 같은 모델, 더 긴 제한 시간
@@ -566,8 +661,14 @@ def _default_runner() -> dict[str, Any]:
     return {**out, "after": {"diagnosis": diagnosed, **after_run(db, today.isoformat())}}      # 학습 주기·도구 동기화도 마찬가지다
 
 
+def _refresh_runner() -> dict[str, Any]:
+    """화면의 '지금 새로 조회': 수집만 다시 한다. 예측·진단(LLM)·학습 주기는 돌리지 않는다.
+    새 관측값이 들어오면 화면 묶음(real)은 다음 조회 때 다시 만들어진다(observation_stamp)."""
+    return {"collected": collect_inputs(_db_path(), datetime.now(KST).date())}
+
+
 def _spawn_thread(work: Callable[[], None]) -> None:
     threading.Thread(target=work, name="macro-refresh", daemon=True).start()
 
 
-app = create_app(runner=_default_runner, spawn=_spawn_thread)
+app = create_app(runner=_default_runner, refresh_runner=_refresh_runner, spawn=_spawn_thread)

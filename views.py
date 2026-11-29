@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from itertools import product
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from . import catalog, forecast, meetings
+from . import backtest as bt
+from . import catalog, features, forecast, meetings
 from .agents import AGENT_ROLES
 from .store import ObservationStore
 
@@ -32,15 +35,76 @@ SCENARIO_META = {
     "CRISIS": ("Crisis", "금융 불안", [-50, 0, -25, 0, 0, -25, 0, 0, 0, 0, 0, 0]),
 }
 
+# ── 화면 문장에 쓰는 이름과 설명 ────────────────────────────────────────────
+# 금융 불안(Crisis) 조건의 사람이 읽는 이름. 문턱값은 features.py 의 상수를 그대로 읽는다.
+CRISIS_LABELS = {
+    "vix_ge_30_last_5d": f"VIX {features.VIX_CRISIS:g} 이상(최근 5거래일 최고값)",
+    "usdkrw_daily_move_ge_2pct_last_5d": f"원/달러 환율 하루 변동 {features.FX_CRISIS_PCT:g}% 이상(최근 5영업일)",
+    "short_spread_z_ge_2_5": f"CD 91일물 − 기준금리 스프레드의 표준점수 {features.SPREAD_CRISIS_Z:g} 이상(최근 1년 대비)",
+}
+CRISIS_NOTE = (
+    f"금융 불안 확률은 모형 추정치가 아니라 규칙값입니다. 조건 {len(CRISIS_LABELS)}개 가운데 충족이 0개면 "
+    f"{forecast.CRISIS_PROB_BY_COUNT[0] * 100:.0f}%, 1개면 {forecast.CRISIS_PROB_BY_COUNT[1] * 100:.0f}%, "
+    f"2개 이상이면 {forecast.CRISIS_PROB_MULTI * 100:.0f}%로 둡니다. 조건의 문턱값과 이 확률은 공식 기준이 아니라 개발자가 정한 값입니다.")
+SIGNAL_SOURCE_LABELS = {"llm": "LLM 에이전트 6개", "rules": "규칙 기반 신호",
+                        "mixed": "LLM + 규칙(LLM 이 답하지 못한 에이전트만 규칙으로 대체)"}
+OFFICIAL_NOTE = ("그날 처음 저장된 기록이 그날의 공식 예측입니다. 예약된 일일 실행이 하루 한 번 저장하고, 저장된 기록은 고치지 않습니다. "
+                 "'지금 새로 조회'는 지표·뉴스·정책 발표만 다시 수집하며 예측은 다시 만들지 않습니다.")
+# targets[].confidence 는 예측의 신뢰도가 아니라 신호 충족률(signal_quality)이다. 값의 뜻을 응답에 함께 싣는다.
+COVERAGE_LABEL = "신호 충족률"
+COVERAGE_NOTE = ("에이전트 6개 가운데 판단을 낸(결측이 아닌) 에이전트의 가중치 비중입니다. 100%는 여섯 에이전트가 모두 신호를 냈다는 뜻이며, "
+                 "예측이 맞을 확률이나 모형의 신뢰도가 아닙니다. 예측을 얼마나 믿을지는 신뢰도 검증의 백테스트와 실현 채점으로 판단하세요.")
+AGREEMENT_NOTES = {
+    "llm": "LLM 을 여러 번 실행했을 때 점수가 얼마나 일치했는지입니다(1 − 실행별 점수의 최대·최소 차). 예측이 맞을 확률이 아닙니다.",
+    "rules": "규칙 기반 신호는 같은 입력에 항상 같은 값을 내므로 1.00입니다. 예측이 맞을 확률이 아닙니다.",
+    "abstain": "입력 지표가 없어 판단을 보류했습니다(0.00).",
+}
+_PREFIX_NAMES = {**AGENT_NAMES, "crisis": "금융 불안 조건", "model": "모형"}
+_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)?")
+
+
+def crisis_label(key: str) -> str:
+    """금융 불안 조건의 내부 이름 -> 사람이 읽는 이름. 모르는 이름은 그대로 둔다."""
+    return CRISIS_LABELS.get(key, key)
+
+
+def feature_labels(record: Mapping[str, Any]) -> dict[str, str]:
+    """예측 기록에 담긴 피처 id -> 이름(예: KR_EXPORTS.yoy_3m_avg -> 수출금액 전년동기비 3개월 평균)."""
+    feats = (record.get("inputs") or {}).get("features") or {}
+    return {f["id"]: f["label"] for items in feats.values() for f in items if f.get("id") and f.get("label")}
+
+
+def humanize(text: str, labels: Optional[Mapping[str, str]] = None) -> str:
+    """서버 문장 속 내부 식별자를 사람이 읽는 이름으로 바꾼다(피처 id, 금융 불안 조건 이름, 'growth:' 같은 접두어).
+
+    봉인된 예측 기록은 건드리지 않고 화면용 문장만 바꾼다. 낱말 전체가 일치할 때만 바꾸므로 다른 글자는 달라지지 않는다.
+    기록에 이름이 없는 피처 id 는 카탈로그의 지표 이름으로 바꾸고, 그것도 없으면 그대로 둔다."""
+    names = {**(labels or {}), **CRISIS_LABELS}
+
+    def swap(m: re.Match[str]) -> str:
+        token = m.group(0)
+        if token in names:
+            return names[token]
+        base, dot, _ = token.partition(".")
+        cat = catalog.load() if dot else {}
+        return cat[base].name if base in cat else token
+
+    out = _TOKEN.sub(swap, text)
+    head, sep, rest = out.partition(": ")
+    return f"{_PREFIX_NAMES[head]}: {rest}" if sep and head in _PREFIX_NAMES else out
+
 
 def to_pct(values: Mapping[str, float]) -> dict[str, int]:
-    """확률(합 1) -> 정수 %(합 100). 최대 잔여법으로 반올림 오차를 없앤다."""
-    total = sum(values.values())
+    """확률(합 1) -> 정수 %(합 100). 최대 잔여법으로 반올림 오차를 없앤다.
+
+    결과는 키 순서와 무관하다(합은 fsum, 잔여가 같으면 키 이름 순). 같은 예측 기록이 방금 만든 것(만든 순서)이든
+    DB 에서 읽은 것(정렬된 순서)이든 화면·진단·리포트에 같은 정수 % 가 나오게 하기 위해서다."""
+    total = math.fsum(values.values())
     if total <= 0:
         raise ValueError("확률 합이 0 이하다")
     raw = {k: v / total * 100 for k, v in values.items()}
     out = {k: int(v) for k, v in raw.items()}
-    for k in sorted(raw, key=lambda k: raw[k] - out[k], reverse=True)[: 100 - sum(out.values())]:
+    for k in sorted(raw, key=lambda k: (raw[k] - out[k], k), reverse=True)[: 100 - sum(out.values())]:
         out[k] += 1
     return out
 
@@ -93,6 +157,7 @@ def _source_name(meta: Optional[Mapping[str, Any]]) -> str:
 def agent_cards(record: Mapping[str, Any], obs: Optional[ObservationStore] = None) -> list[dict[str, Any]]:
     feats = record["inputs"]["features"]
     used = record["inputs"].get("inputs") or {}          # 지표별 입력 요약(기준 시점·출처). 봉인된 기록을 읽기만 한다
+    labels = feature_labels(record)
     cards = []
     for sig in record["agent_signals"]:
         a = sig["agent"]
@@ -114,9 +179,14 @@ def agent_cards(record: Mapping[str, Any], obs: Optional[ObservationStore] = Non
             "abstain": bool(sig["abstain"]), "source": sig.get("source"),
             "direction": sig.get("direction", "NEUTRAL"), "strength": sig.get("strength", 0.0),
             "confidence": 0.0 if sig["abstain"] else round(max(0.0, 1.0 - sig.get("dispersion", 0.0)), 2),
+            # confidence 는 실행 간 일치도다(예측이 맞을 확률이 아니다). 뜻을 함께 싣는다
+            "confidenceKind": "run_agreement",
+            "confidenceNote": AGREEMENT_NOTES["abstain" if sig["abstain"] else "llm" if sig.get("source") == "llm" else "rules"],
             "trend": sig.get("trend", "STABLE"), "weight": forecast.DEFAULT_WEIGHTS[a],
-            "summary": sig.get("rationale") or "입력 지표가 없어 판단을 보류했습니다.",
-            "keyDrivers": sig.get("key_drivers", []), "warnings": sig.get("warnings", []),
+            "summary": humanize(sig["rationale"], labels) if sig.get("rationale") else "입력 지표가 없어 판단을 보류했습니다.",
+            "keyDrivers": [{**d, "label": labels.get(str(d.get("feature_id")), humanize(str(d.get("feature_id") or "")))}
+                           for d in sig.get("key_drivers", [])],
+            "warnings": [humanize(str(w), labels) for w in sig.get("warnings", [])],
             "indicators": list(by_base.values()),
         })
     return cards
@@ -142,7 +212,9 @@ def bok_target(record: Mapping[str, Any], week_ago: Optional[Mapping[str, Any]] 
         "labels": {"up": "인상", "hold": "동결", "down": "인하"}, "shortLabels": {"up": "인상", "hold": "동결", "down": "인하"},
         "horizons": horizons,
         "horizonMethod": "1M 은 다음 회의에 대한 모형 확률. 3M·6M·12M 은 회의마다 같은 확률이 독립으로 반복된다는 가정의 누적값",
-        "confidence": record["signal_quality"],
+        # confidence 는 옛 이름이다. 값은 신호 충족률(signal_quality)이며 예측의 신뢰도가 아니다. 같은 값을 뜻에 맞는 이름으로도 싣는다
+        "confidence": record["signal_quality"], "signalCoverage": record["signal_quality"],
+        "confidenceKind": "signal_coverage", "confidenceLabel": COVERAGE_LABEL, "confidenceNote": COVERAGE_NOTE,
         "weeklyChange": {"label": ko[top], "deltaPp": delta},
         "signal": signal,
         "headline": f"다음 회의 {ko[top]} 확률 {to_pct(probs)[top]}% (압력 지수 {record['pressure_index']:+.2f})",
@@ -161,7 +233,7 @@ def scenarios(record: Mapping[str, Any]) -> list[dict[str, Any]]:
         "BASE": "기준금리가 현 수준에서 유지되는 경로",
         "HAWKISH": "긴축 압력 요인: " + (", ".join(hawk) if hawk else "현재 뚜렷한 요인 없음"),
         "DOVISH": "완화 압력 요인: " + (", ".join(dove) if dove else "현재 뚜렷한 요인 없음"),
-        "CRISIS": "Crisis 조건 충족: " + (", ".join(k for k, v in record["crisis_conditions"].items() if v) or "없음"),
+        "CRISIS": "금융 불안 조건 충족: " + (", ".join(crisis_label(k) for k, v in record["crisis_conditions"].items() if v) or "없음"),
     }
     return [{"id": sid, "name": name, "ko": ko, "prob": pct[sid], "summary": notes[sid], "triggers": [],
              "ratePath": rate_path(rate, steps), "pathMethod": "illustrative(시나리오 정의에 따른 예시 경로, 모형 예측 아님)"}
@@ -184,8 +256,11 @@ def backtest_view(report: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any
         "history": [{"label": h["meeting_date"], "actual": {"cut": "down", "hold": "hold", "hike": "up"}[h["actual"]],
                      "probs": dict(zip(("down", "hold", "up"), (lambda p: (p["cut"], p["hold"], p["hike"]))(to_pct(h["probs"]))))}
                     for h in report["history"]],
-        "llmUsed": report.get("llm_used", False), "caveats": report.get("caveats", []),
+        # 주의 문구에 섞인 내부 표기는 뺀다(뜻은 문장에 이미 있다)
+        "llmUsed": report.get("llm_used", False), "caveats": [str(c).replace("(revised_fallback)", "") for c in report.get("caveats", [])],
         "generatedAt": report.get("generated_at"),
+        # 워크포워드·전환점·보정표 구간·사전 등록 결합 모형·확장 표본(보고서 JSON 의 값을 그대로 옮긴다. 옛 보고서면 None)
+        **bt.view_extras(report),
     }
 
 
@@ -289,8 +364,11 @@ def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = No
               alerts: Sequence[Mapping[str, Any]] = (), backtest: Optional[Mapping[str, Any]] = None,
               docs: Optional[meetings.DocStore] = None, news: Sequence[Mapping[str, Any]] = (),
               today: Optional[str] = None, policies: Sequence[Mapping[str, Any]] = (),
-              real: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+              real: Optional[Mapping[str, Any]] = None, official: bool = True) -> dict[str, Any]:
     """웹 화면이 한 번에 받는 묶음(대시보드·근거 탐색·시나리오·시뮬레이터·신뢰도 검증).
+
+    record 는 저장된(봉인된) 그날의 공식 예측이다. API·정적 스냅샷은 저장된 기록만 넘긴다.
+    저장하지 않은 미리보기 기록을 넘길 때만 official=False 로 부른다(forecast.official·storedAt 에 반영된다).
 
     real 은 수집 지표로 만든 세계·자산시장·가계·스트레스·진단 묶음이다(realviews.build, 없으면 None).
     policies(정책 발표 목록)와 today 를 주면 분야별 실제 정책 발표를 `policies` 키에 싣는다(없으면 None).
@@ -299,9 +377,14 @@ def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = No
     """
     from . import newsfeed, policyfeed
     pct = to_pct(record["probs"])
+    labels = feature_labels(record)
     decision = latest_decision(obs, docs, today) if obs is not None and docs is not None and today else None
     # 전문가 설문은 다음 회의 것이 있으면 그것을, 없으면 방금 끝난 회의 것을 보여 준다
     experts = expert_view(news, record.get("meeting_date")) or (expert_view(news, decision["meetingDate"]) if decision else None)
+    # 기간별 확률 가운데 가정으로 만든 계산값을 밝히고, 같은 대상의 통계적 기준선(real.targets)을 나란히 싣는다
+    target = bok_target(record, week_ago)
+    bok_base = next((t for t in ((real or {}).get("targets") or {}).get("targets") or [] if t.get("id") == "BOK"), None)
+    target["horizonAssumption"] = forecast.horizon_assumption(target["horizons"], HORIZON_MEETINGS, bok_base)
     return {
         "latestDecision": decision,
         "nextMeeting": next_meeting_view(record),
@@ -317,8 +400,14 @@ def dashboard(record: Mapping[str, Any], *, obs: Optional[ObservationStore] = No
                      "pressureIndex": record["pressure_index"], "signalQuality": record["signal_quality"],
                      "modelVersion": record["model_version"], "signalSource": record.get("signal_source"),
                      "llmModel": record.get("llm_model"), "payloadHash": record["payload_hash"],
-                     "inputsHash": record["inputs_hash"], "warnings": record["warnings"]},
-        "targets": [bok_target(record, week_ago)],
+                     "inputsHash": record["inputs_hash"], "warnings": [humanize(str(w), labels) for w in record["warnings"]],
+                     # 공식 저장분 표시: 저장 여부·저장 시각·신호 출처 이름. pendingToday 는 오늘 공식 예측이 아직 없는지(today 를 모르면 None)
+                     "official": official, "storedAt": record["created_at"] if official else None,
+                     "signalSourceLabel": SIGNAL_SOURCE_LABELS.get(str(record.get("signal_source"))),
+                     "pendingToday": (record["inputs_vintage"] < today) if today else None, "officialNote": OFFICIAL_NOTE,
+                     "crisisConditionLabels": {k: crisis_label(k) for k in record["crisis_conditions"]},
+                     "crisisNote": CRISIS_NOTE},
+        "targets": [target],
         "agents": agent_cards(record, obs),
         "scenarios": scenarios(record),
         "alerts": list(alerts),

@@ -29,6 +29,21 @@ BEGIN SELECT RAISE(ABORT, 'observations is append-only'); END;
 """
 
 
+class ClosingConnection(sqlite3.Connection):
+    """`with` 블록을 나갈 때 커밋(예외면 롤백)한 뒤 연결도 닫는다.
+
+    sqlite3.Connection 의 `with` 는 트랜잭션만 끝내고 연결은 열어 둔다. 운영 서버의 파이썬 3.11 에서는 그 연결이
+    함수가 끝나도 바로 닫히지 않고 순환 GC 가 돌 때까지 파일(DB·WAL·SHM)을 쥐고 있다. 이 저장소들은 호출마다 새 연결을
+    열기 때문에 그 사이 열린 파일이 쌓여 프로세스 한도(운영 서버 1,024)에 닿을 수 있다(전체 테스트 실행에서 실제로 닿았다).
+    블록을 나간 뒤에는 이 연결을 다시 쓸 수 없다. 블록 안에서 결과를 다 읽어 둔다(fetchone·list)."""
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def _check_date(name: str, value: Any) -> str:
     if not isinstance(value, str) or not _DATE.match(value):
         raise ValueError(f"{name} 는 YYYY-MM-DD 형식이어야 한다: {value!r}")
@@ -43,7 +58,7 @@ class ObservationStore:
             conn.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, factory=ClosingConnection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         return conn

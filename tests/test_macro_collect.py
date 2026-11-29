@@ -25,7 +25,14 @@ def test_period_end():
     assert c.period_end("2026-11-24") == date(2026, 11, 24)
 
 
-@pytest.mark.parametrize("cycle,rows,expected_max", [("D", 10, 10), ("M", 10, 300), ("Q", 10, 910)])
+def test_period_start():
+    assert c.period_start("2027") == date(2027, 1, 1)
+    assert c.period_start("2026Q3") == date(2026, 7, 1) and c.period_start("2026Q1") == date(2026, 1, 1)
+    assert c.period_start("2026-02") == date(2026, 2, 1)
+    assert c.period_start("2026-11-24") == date(2026, 11, 24)
+
+
+@pytest.mark.parametrize("cycle,rows,expected_max", [("D", 10, 10), ("M", 10, 300), ("Q", 10, 910), ("A", 10, 3650)])
 def test_windows_cover_range_without_gaps(cycle, rows, expected_max):
     start, end = date(2020, 1, 1), date(2026, 11, 25)
     w = list(c.windows(cycle, start, end, rows))
@@ -254,3 +261,140 @@ def test_fetch_fred_drops_rows_before_start():
     monthly = [{"time": "1947-01-01", "value": 21.5}, {"time": "2026-06-01", "value": 1.0}, {"time": "2026-07-01", "value": 2.0}]
     out = c.fetch_fred(cpi, date(2026, 6, 28), TODAY, rows_fn=lambda sid, start: monthly)
     assert [r["period"] for r in out] == ["2026-06", "2026-07"]                 # 월간은 시작일이 든 달부터 받는다
+
+
+# ── ECOS·FRED 기본 조회는 연결 하나를 재사용한다
+def test_ingest_default_http_reuses_one_session(monkeypatch):
+    import inspect
+
+    made, calls = [], []
+
+    class FakeSession:
+        def __init__(self):
+            made.append(self)
+
+        def get(self, url, **kw):
+            calls.append((self, url, kw))
+            return Resp({"RESULT": {"CODE": "INFO-200"}})
+
+    monkeypatch.setattr(ingest, "_session", None)
+    monkeypatch.setattr(ingest.requests, "Session", FakeSession)
+    assert ingest.ecos_rows("817Y002", "D", "20261101", "20261110", "010400000") == []
+    assert ingest.ecos_rows("817Y002", "D", "20261111", "20261120", "010400000") == []
+    assert len(made) == 1 and len(calls) == 2 and calls[0][0] is calls[1][0]    # 세션은 한 번만 만든다
+    assert calls[0][2] == {"timeout": 20} and "/817Y002/D/20261101/20261110/010400000" in calls[0][1]
+    for fn in (ingest.ecos_rows, ingest.fred_rows):
+        assert inspect.signature(fn).parameters["http"].default is ingest.session_get
+
+
+def test_ingest_session_failure_is_retried_and_hidden(monkeypatch):
+    import requests
+
+    class Flaky:
+        n = 0
+
+        def get(self, url, **kw):
+            Flaky.n += 1
+            if Flaky.n == 1:
+                raise requests.ConnectionError("https://x/?key=SECRET closed")     # 끊긴 연결: 다시 시도한다
+            return Resp({"RESULT": {"CODE": "INFO-200"}})
+
+    monkeypatch.setattr(ingest, "_session", Flaky())
+    assert ingest.ecos_rows("s", "D", "a", "b", "i", sleep=lambda s: None) == [] and Flaky.n == 2
+
+    class Down:
+        def get(self, url, **kw):
+            raise requests.ConnectionError("https://x/?key=SECRET")
+
+    monkeypatch.setattr(ingest, "_session", Down())
+    with pytest.raises(ingest.IngestError) as e:
+        ingest.ecos_rows("s", "D", "a", "b", "i", sleep=lambda s: None)
+    assert "SECRET" not in str(e.value) and "ConnectionError" in str(e.value)
+
+
+# ── 전망 계열(code 가 forecast: 로 시작): 미래 기간은 다른 이름으로, 조회일을 vintage 로 저장한다
+EO = Indicator("KR_GDP_FCST_OECD", "한국 성장률(OECD 경제전망)", "oecd", "forecast:OECD.ECO.MAD,DSD_EO@DF_EO/KOR.GDPV_ANNPCT.A",
+               "A", "%", "growth", lag_days=120)
+
+
+def _eo(values):
+    def fetch(ind, s, e):
+        fetch.seen = (ind.code, s, e)
+        return [{"period": p, "value": v} for p, v in values.items() if str(s.year) <= p <= str(e.year)]
+    return fetch
+
+
+def test_forecast_mark_and_fetch_rows_extend_the_window():
+    assert c.is_forecast(EO) and not c.is_forecast(CPI)
+    assert c.forecast_key("KR_GDP_FCST_OECD") == "KR_GDP_FCST_OECD:forecast"
+    fetch = _eo({"2026": 2.6, "2027": 1.9, "2028": 2.1, "2029": 2.0})
+    rows = c.fetch_rows(EO, date(2026, 1, 1), TODAY, {"oecd": fetch})
+    assert fetch.seen == ("OECD.ECO.MAD,DSD_EO@DF_EO/KOR.GDPV_ANNPCT.A", date(2026, 1, 1), date(2028, 12, 31))
+    assert [r["period"] for r in rows] == ["2026", "2027", "2028"]              # 표시는 떼고, 올해+2년까지만 받는다
+    plain = _eo({})
+    c.fetch_rows(CPI, date(2026, 1, 1), TODAY, {"ecos": plain})
+    assert plain.seen == ("901Y009/0", date(2026, 1, 1), TODAY)                 # 일반 지표는 오늘까지만
+
+
+def test_collect_one_keeps_future_periods_out_of_the_plain_indicator(store):
+    fetch = {"oecd": _eo({"2024": 2.0, "2025": 1.0, "2026": 2.6, "2027": 1.9, "2028": 2.1})}
+    res = c.collect_one(store, EO, date(2024, 1, 1), TODAY, backfill=True, fetchers=fetch)
+    assert res["ok"] and res["added"] == 5 and res["last"] == "2028"
+    plain = store.get_as_of("KR_GDP_FCST_OECD", "2026-11-25")
+    assert [r["period"] for r in plain] == ["2024", "2025", "2026"]             # 일반 조회에는 미래 연도가 없다
+    assert plain[0]["vintage"] == "2025-04-30" and plain[0]["source"] == "oecd:revised_fallback"
+    ahead = store.get_as_of(c.forecast_key("KR_GDP_FCST_OECD"), "2026-11-25")
+    assert [(r["period"], r["value"], r["vintage"], r["source"]) for r in ahead] == [
+        ("2027", 1.9, "2026-11-25", "oecd"), ("2028", 2.1, "2026-11-25", "oecd")]   # 백필이어도 판은 조회일이다
+    assert store.get_as_of(c.forecast_key("KR_GDP_FCST_OECD"), "2026-11-24") == []  # 조회일 전에는 없던 정보다
+
+
+def test_forecast_revisions_stack_as_vintages_and_roll_into_plain_when_the_year_starts(store):
+    c.collect_one(store, EO, TODAY, TODAY, backfill=False, fetchers={"oecd": _eo({"2026": 2.6, "2027": 1.9})})
+    later = date(2026, 12, 3)
+    same = c.collect_one(store, EO, later, later, backfill=False, fetchers={"oecd": _eo({"2026": 2.6, "2027": 1.9})})
+    assert same["added"] == 0                                                   # 전망이 그대로면 판을 늘리지 않는다
+    c.collect_one(store, EO, later, later, backfill=False, fetchers={"oecd": _eo({"2026": 2.7, "2027": 2.2})})
+    key = c.forecast_key(EO.id)
+    assert [(v["vintage"], v["value"]) for v in store.vintages(key, "2027")] == [("2026-11-25", 1.9), ("2026-12-03", 2.2)]
+    assert store.get_as_of(key, "2026-11-30")[-1]["value"] == 1.9               # 그 시점에 알려진 전망만 돌려준다
+    new_year = date(2027, 1, 4)
+    c.collect_one(store, EO, new_year, new_year, backfill=False, fetchers={"oecd": _eo({"2027": 2.2, "2028": 2.0})})
+    assert [r["period"] for r in store.get_as_of(EO.id, "2027-01-04")] == ["2026", "2027"]      # 시작된 해는 일반 지표로
+    assert [r["period"] for r in store.get_as_of(key, "2027-01-04")] == ["2027", "2028"]        # 예전 전망 기록은 그대로 남는다
+
+
+def test_check_only_filter_and_forecast_lines(monkeypatch):
+    seen = []
+    fetch = {k: (lambda ind, s, e: seen.append((ind.id, ind.code, e)) or [{"period": "p", "value": 1.0}]) for k in c.FETCHERS}
+    res = c.check(TODAY, fetchers=fetch, only={"KR_CPI", "KR_CARD_LOAN"})
+    assert [r["id"] for r in res] == ["KR_CPI", "KR_CARD_LOAN"] and [s[0] for s in seen] == ["KR_CPI"]
+    monkeypatch.setattr(c.catalog, "load", lambda: {EO.id: EO})
+    assert c.check(TODAY, fetchers=fetch)[0]["ok"]
+    assert seen[-1] == (EO.id, "OECD.ECO.MAD,DSD_EO@DF_EO/KOR.GDPV_ANNPCT.A", date(2028, 12, 31))
+
+
+def test_run_skips_sources(store):
+    from macro import catalog
+    fetch = {k: (lambda ind, s, e: []) for k in c.FETCHERS}
+    res = c.run(store, start=None, today=TODAY, fetchers=fetch, cycles={"D"}, skip_sources={"fred", "bis"})
+    ids = [r["id"] for r in res]
+    want = [i.id for i in catalog.active() if i.cycle == "D" and i.source not in ("fred", "bis")]
+    assert ids == want and "KR_BASE_RATE" in ids and "VIX" not in ids
+
+
+def test_main_passes_skip_source_and_check_only(monkeypatch, tmp_path, capsys):
+    import dotenv
+    runs, checks = [], []
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+    monkeypatch.setattr(c, "run", lambda store, **kw: runs.append(kw) or [])
+    monkeypatch.setattr(c, "check", lambda today, **kw: checks.append(kw) or [])
+    db = ["--db", str(tmp_path / "m.sqlite3")]
+    assert c.main(["--cycle", "D", "--days", "7", "--skip-source", "BIS, ecb", *db]) == 0
+    assert runs[-1]["skip_sources"] == {"bis", "ecb"} and runs[-1]["cycles"] == {"D"} and runs[-1]["only"] is None
+    assert c.main(["--cycle", "D", *db]) == 0 and runs[-1]["skip_sources"] is None
+    assert c.main(["--check", "--only", "KR_CPI,VIX", *db]) == 0
+    assert checks[-1]["only"] == {"KR_CPI", "VIX"} and len(runs) == 2          # 조회만 할 때는 저장하지 않는다
+    with pytest.raises(SystemExit):
+        c.main(["--skip-source", "yahoo", *db])
+    capsys.readouterr()

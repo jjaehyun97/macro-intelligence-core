@@ -6,16 +6,22 @@ LLM 은 주어진 사실 목록(facts)만 인용할 수 있다. 검증 규칙:
 - 규칙을 어긴 항목은 버린다. 요약 문장이 어기거나 원인이 하나도 남지 않으면 진단 전체를 버린다.
 
 진단은 사실이 아니라 모형의 의견이다. 화면에는 근거 수치와 함께 "모형 의견"으로 표시한다.
+
+진단이 인용하는 모형 확률은 그날 저장된 공식 예측의 것이어야 한다. 진단은 인용한 예측의 이름·해시(forecast)를 함께 저장하고,
+화면용 조회(latest_view)는 인용한 확률이 저장된 예측과 다르면 그 진단을 내보내지 않는다.
 """
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .agents import _numbers
+from .store import ClosingConnection
+from .views import to_pct
 
 LLM = Callable[[str, str], str]
 WHO = ("가계", "기업", "정부", "한국은행", "투자자")
@@ -29,6 +35,19 @@ class DiagnosisError(ValueError):
 
 
 # ── 사실 목록 ──────────────────────────────────────────────────────────────
+_PROB_NAMES = {"hold": "동결", "hike": "인상", "cut": "인하"}
+
+
+def prob_pct(probs: Mapping[str, Any]) -> dict[str, int]:
+    """예측 확률 -> 정수 %. 세 값이 다 있으면 화면과 같은 반올림(views.to_pct, 합 100)을 써서 진단과 화면의 숫자가 같게 한다.
+    일부만 있으면(옛 기록·시험용) 각각 반올림한다."""
+    have = {k: float(probs[k]) for k in _PROB_NAMES if isinstance(probs.get(k), (int, float)) and not isinstance(probs.get(k), bool)}
+    if len(have) == len(_PROB_NAMES) and sum(have.values()) > 0:
+        pct = to_pct(have)
+        return {k: pct[k] for k in _PROB_NAMES}
+    return {k: round(v * 100) for k, v in have.items()}
+
+
 def facts(real: Mapping[str, Any], record: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
     """realviews.build 결과와 예측 기록에서 LLM 에 줄 사실 목록을 만든다. id 는 화면의 근거 표시에도 쓴다."""
     out: list[dict[str, Any]] = []
@@ -38,10 +57,8 @@ def facts(real: Mapping[str, Any], record: Optional[Mapping[str, Any]] = None) -
             out.append({"id": fid, "label": label, "value": value, "unit": unit, "period": period})
 
     if record:
-        probs = record.get("probs") or {}
-        for key, name in (("hold", "동결"), ("hike", "인상"), ("cut", "인하")):
-            if key in probs:
-                add(f"prob.{key}", f"다음 금통위 {name} 확률(모형)", round(probs[key] * 100), "%", record.get("meeting_date"))
+        for key, value in prob_pct(record.get("probs") or {}).items():
+            add(f"prob.{key}", f"다음 금통위 {_PROB_NAMES[key]} 확률(모형)", value, "%", record.get("meeting_date"))
     for c in (real.get("world") or {}).get("countries", []):
         if c["code"] not in ("KR", "US", "EU", "JP", "CN"):
             continue
@@ -256,7 +273,7 @@ class DiagnosisStore:
                          "model TEXT, payload TEXT NOT NULL)")
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30)
+        conn = sqlite3.connect(self.db_path, timeout=30, factory=ClosingConnection)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -283,10 +300,65 @@ class DiagnosisStore:
 def run(db_path: str | Path, real: Mapping[str, Any], record: Optional[Mapping[str, Any]], llm: Optional[LLM], *,
         model: Optional[str] = None, as_of: str, statement: Optional[Mapping[str, str]] = None,
         policies: Sequence[Mapping[str, Any]] = (), now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
-    """진단을 만들어 저장한다. LLM 이 없으면 None. 검증 실패는 DiagnosisError 로 올린다."""
+    """진단을 만들어 저장한다. LLM 이 없으면 None. 검증 실패는 DiagnosisError 로 올린다.
+
+    record 는 그날 저장된 공식 예측이어야 한다(pipeline.run 의 record). 진단에 그 예측의 이름·해시를 함께 저장한다."""
     if llm is None:
         return None
     payload = generate(llm, facts(real, record), statement=statement, policies=policies)
+    if record:
+        payload["forecast"] = forecast_ref(record)
     created = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     DiagnosisStore(db_path).save(as_of, payload, model, created)
     return payload
+
+
+# ── 진단이 인용한 예측과 저장된 예측의 대조 ────────────────────────────────
+def forecast_ref(record: Mapping[str, Any]) -> dict[str, Any]:
+    """진단이 근거로 삼은 예측 기록의 표시(이름·해시·저장 시각·신호 출처·기준일·정수 % 확률)."""
+    return {"forecastId": record.get("forecast_id"), "payloadHash": record.get("payload_hash"),
+            "storedAt": record.get("created_at"), "signalSource": record.get("signal_source"),
+            "vintage": record.get("inputs_vintage"), "probs": prob_pct(record.get("probs") or {})}
+
+
+def cited_probs(diag: Mapping[str, Any]) -> dict[str, Any]:
+    """진단 문장이 실제로 인용한 모형 확률 {hold|hike|cut: 정수 %}. 인용하지 않았으면 빈 dict."""
+    return {str(f["id"])[5:]: f.get("value") for f in diag.get("facts") or []
+            if isinstance(f, Mapping) and str(f.get("id", "")).startswith("prob.")}
+
+
+def consistent(diag: Mapping[str, Any], record: Optional[Mapping[str, Any]]) -> bool:
+    """진단이 인용한 모형 확률이 record(그날 저장된 예측)의 확률과 같은지. 확률을 인용하지 않은 진단은 항상 True.
+    옛 진단은 각 값을 따로 반올림했으므로 두 반올림 가운데 하나와 맞으면 같은 것으로 본다."""
+    cited = cited_probs(diag)
+    if not cited:
+        return True
+    probs = (record or {}).get("probs") or {}
+    if not probs:
+        return False
+    new, old = prob_pct(probs), {k: round(float(v) * 100) for k, v in probs.items() if isinstance(v, (int, float))}
+    return all(new.get(k) == v for k, v in cited.items()) or all(old.get(k) == v for k, v in cited.items())
+
+
+def cited_forecast(db_path: str | Path, diag: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """진단이 근거로 삼은 저장된 예측. 진단에 예측 표시(forecast)가 있으면 그 이름과 해시가 일치하는 기록을,
+    없으면(옛 진단) 진단 기준일에 저장된 예측을 찾는다. 못 찾으면 None."""
+    from . import freeze, pipeline          # pipeline 이 views 를 거쳐 이 모듈과 같은 층을 쓰므로 함수 안에서 가져온다
+    ref = diag.get("forecast") if isinstance(diag.get("forecast"), Mapping) else None
+    try:
+        if ref and ref.get("forecastId"):
+            rec = freeze.SnapshotStore(db_path).get(str(ref["forecastId"]))
+            return rec if rec and rec.get("payload_hash") == ref.get("payloadHash") else None
+        return pipeline.official_record(db_path, str(diag.get("asOf")))
+    except (sqlite3.Error, ValueError):
+        return None
+
+
+def latest_view(db_path: str | Path, as_of: str) -> Optional[dict[str, Any]]:
+    """화면에 내보낼 최신 진단. 진단이 인용한 모형 확률이 그날 저장된 예측과 다르면 None 을 준다
+    (화면에 서로 다른 확률이 나오지 않게 한다. 다음 일일 실행이 진단을 다시 쓰면 풀린다)."""
+    diag = DiagnosisStore(db_path).latest(as_of)
+    if diag is None or consistent(diag, cited_forecast(db_path, diag)):
+        return diag
+    logging.getLogger(__name__).warning("정책 진단(%s)이 인용한 모형 확률이 저장된 예측과 달라 내보내지 않는다", diag.get("asOf"))
+    return None

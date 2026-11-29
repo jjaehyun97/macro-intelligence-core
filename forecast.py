@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import Iterable, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 DEFAULT_WEIGHTS: dict[str, float] = {
     "inflation": 0.25,
@@ -104,6 +104,101 @@ def project_scenarios(probs: Mapping[str, float], crisis: float) -> dict[str, fl
         "DOVISH": probs["cut"] * rest,
         "CRISIS": crisis,
     }
+
+
+# ── 시장 내재 신호와 결합 지수. 중심·폭·섞는 비율은 자료로 적합한 값이 아니라 사전 등록에서 정한 값이다
+#    (docs/macro/backtest-report.md "사전 등록 A"). 바꾸려면 id 를 올리고 새로 사전 등록한다.
+MARKET_SPEC: dict[str, Any] = {"id": "combined_msb91@v1", "indicator": "KR_MSB91", "base": "KR_BASE_RATE",
+                               "center": 0.0, "width": 0.25, "weight": 0.5}
+
+
+def market_signal(spread: float, center: float = MARKET_SPEC["center"], width: float = MARKET_SPEC["width"]) -> float:
+    """단기 스프레드(%p) -> 시장 신호 m(-1 완화 ~ +1 긴축). m = clip((스프레드 - 중심) / 폭)."""
+    if not math.isfinite(spread) or width <= 0:
+        raise ValueError(f"스프레드·폭 오류: {spread}, {width}")
+    return max(-1.0, min(1.0, (spread - center) / width))
+
+
+def market_spread(obs: Any, as_of: str, spec: Mapping[str, Any] = MARKET_SPEC) -> Optional[dict[str, Any]]:
+    """as_of 에 공개돼 있던 마지막 시장금리 관측과 그날의 기준금리: {period, rate, base, base_period, spread, m}. 없으면 None.
+    공개 지연(lag_days 1) 때문에 as_of 가 회의 전날이면 회의 2영업일 전 종가가 잡힌다.
+    기준금리는 계단 모양이라, 같은 날 값이 아직 저장소에 없으면(수집 지연) 그날 이전의 마지막 값을 쓴다."""
+    rows = obs.get_as_of(spec["indicator"], as_of)
+    if not rows:
+        return None
+    last = rows[-1]
+    base = [r for r in obs.get_as_of(spec["base"], as_of) if r["period"] <= last["period"]]
+    if not base:
+        return None
+    spread = float(last["value"]) - float(base[-1]["value"])
+    return {"period": last["period"], "rate": float(last["value"]), "base": float(base[-1]["value"]),
+            "base_period": base[-1]["period"], "spread": round(spread, 4),
+            "m": round(market_signal(spread, spec["center"], spec["width"]), 4)}
+
+
+def combined_index(pressure: float, m: float, weight: float = MARKET_SPEC["weight"]) -> float:
+    """결합 지수 x = (1 - w)·P + w·m. 둘 다 -1~+1 이므로 결과도 -1~+1 이다."""
+    if not 0.0 <= weight <= 1.0:
+        raise ValueError(f"weight 범위 오류: {weight}")
+    return (1.0 - weight) * pressure + weight * m
+
+
+INDEX_SPECS: dict[str, dict[str, Any]] = {MARKET_SPEC["id"]: MARKET_SPEC}     # 사전 등록한 지수 구성(도전자 등록부가 id 로 가리킨다)
+INDEX_KEYS = ("id", "indicator", "base", "center", "width", "weight")
+
+
+def valid_index(idx: Any) -> bool:
+    """계수에 딸린 지수 구성이 쓸 수 있는 모양인지(결합 지수를 계산하는 데 필요한 값이 모두 있고 범위 안인지)."""
+    try:
+        return (all(isinstance(idx[k], str) and idx[k] for k in ("id", "indicator", "base"))
+                and all(math.isfinite(float(idx[k])) for k in ("center", "width", "weight"))
+                and float(idx["width"]) > 0 and 0.0 <= float(idx["weight"]) <= 1.0)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def model_input(prm: Mapping[str, Any], pressure: float, obs: Any, as_of: str) -> tuple[float, dict[str, Any], Optional[dict[str, Any]], list[str]]:
+    """운영 계수가 요구하는 모형 입력: (지수, 실제로 쓸 계수, 시장 입력 요약 또는 None, 경고).
+
+    계수에 지수 구성(index)이 없으면 압력 지수를 그대로 쓴다(지금까지의 동작). 있으면 결합 지수를 만든다.
+    결합 계수인데 시장금리 값이 없거나 구성이 깨졌으면, 결합 계수를 압력 지수에 잘못 적용하지 않도록
+    계수 파일(없으면 사전값)의 압력 지수용 계수로 돌아가고 경고를 남긴다."""
+    idx = prm.get("index")
+    if idx is None:
+        return pressure, dict(prm), None, []
+    mk = market_spread(obs, as_of, idx) if valid_index(idx) else None
+    if mk is None:
+        return pressure, current_params(PARAMS_PATH), None, ["model: 시장금리 입력이 없어 규칙 신호만 쓰는 계수로 대신했다"]
+    return combined_index(pressure, mk["m"], float(idx["weight"])), dict(prm), mk, []
+
+
+HORIZON_ASSUMPTION_NOTE = ("모형이 직접 예측하는 것은 다음 회의 하나입니다. 그보다 긴 기간의 값은 '회의마다 같은 확률이 서로 독립으로 "
+                           "반복된다'고 가정해 누적한 계산값입니다. 한쪽 확률이 조금만 높아도 기간이 길수록 그쪽으로 크게 쏠리고, "
+                           "실제 금통위 결정은 독립이 아닙니다. 이 값은 과거 자료로 검증한 적이 없습니다.")
+HORIZON_BASELINE_NOTE = "기준선은 과거 같은 길이 기간에 기준금리가 실제로 오르내린 비율입니다(통계적 기준선, 전망 모형 아님)."
+
+
+def horizon_assumption(horizons: Mapping[str, Mapping[str, Any]], meetings_by_horizon: Mapping[str, int],
+                       baseline: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """기간별(1M·3M·6M·12M) 확률 가운데 어느 것이 모형 예측이고 어느 것이 가정의 계산값인지 밝히는 묶음.
+
+    horizons 는 화면에 싣는 기간별 확률({기간: {up, hold, down}} 정수 %), meetings_by_horizon 은 기간마다 누적한 회의 수다.
+    baseline 은 같은 대상의 통계적 기준선 항목(real.targets.targets 의 BOK. horizons·version·period 를 읽는다)이며,
+    주면 기간별 기준선 확률과 모형 계산값의 차이(%p)를 나란히 싣는다. 숫자를 새로 만들지 않고 받은 값을 옮기기만 한다."""
+    assumed = [h for h in horizons if meetings_by_horizon.get(h, 1) > 1]
+    out: dict[str, Any] = {
+        "kind": "assumption", "assumption": "iid_meetings", "label": "가정에 따른 계산값(모형 예측 아님)",
+        "modelHorizons": [h for h in horizons if meetings_by_horizon.get(h, 1) == 1], "assumedHorizons": assumed,
+        "meetings": {h: meetings_by_horizon[h] for h in horizons if h in meetings_by_horizon},
+        "validated": False, "note": HORIZON_ASSUMPTION_NOTE, "baseline": None, "gapPp": None,
+    }
+    base = (baseline or {}).get("horizons") or {}
+    if any(base.get(h) for h in horizons):
+        out["baseline"] = {"horizons": {h: base.get(h) for h in horizons}, "version": (baseline or {}).get("version"),
+                           "period": (baseline or {}).get("period"), "isBaseline": True, "note": HORIZON_BASELINE_NOTE}
+        out["gapPp"] = {h: {k: horizons[h][k] - base[h][k] for k in ("up", "hold", "down") if k in horizons[h] and k in base[h]}
+                        for h in horizons if base.get(h)}
+    return out
 
 
 PARAMS_PATH = Path(__file__).with_name("params") / "bok_ord_logit.json"

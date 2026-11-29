@@ -1,0 +1,52 @@
+{
+ "schema": 1,
+ "challengers": [
+  {
+   "id": "combined_msb91@v1",
+   "registered_on": "2026-11-30",
+   "formula": "x = 0.5·P + 0.5·m,  m = clip((통안증권 91일 − 기준금리 − 0) / 0.25)",
+   "prereg": "docs/macro/backtest-report.md 사전 등록 A",
+   "evidence": {
+    "period": "2024-01-11 ~ 2026-11-26",
+    "evaluations": 24,
+    "criteria": [
+     {
+      "id": 1,
+      "passed": true,
+      "combined": 0.075,
+      "reference": 0.1082
+     },
+     {
+      "id": 2,
+      "passed": true,
+      "combined": 0.075,
+      "reference": 0.0847
+     },
+     {
+      "id": 3,
+      "passed": true,
+      "combined": 0.0962,
+      "reference": 0.248
+     }
+    ],
+    "rpss_vs_b2": {
+     "value": 0.3063,
+     "ci95": [
+      -0.221,
+      0.6913
+     ],
+     "significant": false
+    },
+    "rpss_vs_ours": {
+     "value": 0.1584,
+     "ci95": [
+      -0.6971,
+      0.6213
+     ],
+     "significant": false
+    }
+   },
+   "note": "운영 계수는 그대로다. 승격은 자기개선 루프의 가드레일이 등록 뒤 새 회의의 성적으로 판단한다."
+  }
+ ]
+}

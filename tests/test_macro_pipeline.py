@@ -98,6 +98,76 @@ def test_run_stores_once_per_day_and_is_append_only(db):
     assert len(pipeline.latest_records(db, limit=10)) == 1
 
 
+def hawkish_llm(calls):
+    """규칙 신호와 다른 답을 내는 LLM. 불리면 calls 에 남는다."""
+    def llm(system, user):
+        calls.append(system)
+        fid = "KR_CPI.yoy" if "'inflation'" in system else json.loads(user.split("<features>")[1].split("</features>")[0])[0]["id"]
+        return reply("HAWKISH", 0.9, fid)
+    return llm
+
+
+def test_run_returns_the_stored_record_and_does_not_rebuild_it(db):
+    """같은 날 두 번째 실행은 저장된 공식 기록을 그대로 돌려준다. 신호 출처가 달라도 다시 만들지 않는다(LLM 호출 0회)."""
+    first = pipeline.run(db, now=NOW)                                   # 규칙 신호로 저장
+    calls = []
+    again = pipeline.run(db, now=NOW + timedelta(hours=3), llm=hawkish_llm(calls), llm_model="m", k=1)
+    assert again["stored"] is False and again["official"] is True and calls == []
+    assert again["record"] == first["record"] and again["record"]["signal_source"] == "rules"
+    assert again["record"]["created_at"] == first["record"]["created_at"]            # 저장 시각도 처음 것 그대로다
+    preview = pipeline.build_record(ObservationStore(db), meetings.DocStore(db), as_of=AS_OF, now=NOW, llm=hawkish_llm([]),
+                                    llm_model="m", k=1, params=PRIOR)
+    assert preview["probs"] != first["record"]["probs"]                             # 다시 만들었다면 다른 확률이 나왔을 입력이다
+    assert pipeline.official_record(db, AS_OF) == first["record"] and pipeline.official_record(db, "2026-11-24") is None
+
+
+def test_dry_run_builds_a_preview_and_never_takes_the_day(db, tmp_path):
+    calls = []
+    dry = pipeline.run(db, now=NOW, llm=hawkish_llm(calls), llm_model="m", k=1, store=False, freeze_dir=tmp_path / "rec")
+    assert dry["official"] is False and dry["stored"] is False and dry["frozen_path"] is None and calls
+    assert freeze.verify(dry["record"]) and dry["record"]["signal_source"] == "llm"
+    assert pipeline.latest_records(db, limit=10) == [] and not (tmp_path / "rec").exists()   # 기록 표도 봉인 폴더도 그대로다
+    real = pipeline.run(db, now=NOW + timedelta(hours=1))                          # 미리보기 뒤의 공식 실행이 그날 자리를 채운다
+    assert real["stored"] is True and real["record"]["signal_source"] == "rules"
+    again = pipeline.run(db, now=NOW + timedelta(hours=2), store=False)            # 저장된 뒤의 미리보기도 기록을 건드리지 않는다
+    assert again["official"] is False and pipeline.latest_records(db, limit=10) == [real["record"]]
+
+
+def test_freeze_file_is_the_stored_record_even_when_inputs_changed_since(db, tmp_path):
+    """봉인 파일과 DB 기록은 같은 예측이어야 한다(실현 채점은 파일을, 학습 주기는 DB 를 읽는다)."""
+    stored = pipeline.run(db, now=NOW)["record"]
+    out = pipeline.run(db, now=NOW + timedelta(hours=5), llm=hawkish_llm([]), llm_model="m", k=1, freeze_dir=tmp_path / "rec")
+    frozen = json.loads((tmp_path / "rec" / "snap_BOK_20261126_asof_20261125.json").read_text(encoding="utf-8"))
+    assert out["frozen_path"] and frozen == stored and freeze.verify(frozen)
+
+
+def test_run_returns_the_winner_when_another_run_stores_first(db, monkeypatch):
+    """만드는 사이에 다른 실행이 먼저 저장했으면(기본 키 충돌) 저장된 쪽을 돌려준다."""
+    winner = pipeline.run(db, now=NOW)["record"]
+    get, seen = freeze.SnapshotStore.get, []
+
+    def racing_get(self, forecast_id):
+        seen.append(forecast_id)
+        return None if len(seen) == 1 else get(self, forecast_id)       # 첫 조회 때는 아직 없었던 것처럼
+
+    monkeypatch.setattr(freeze.SnapshotStore, "get", racing_get)
+    out = pipeline.run(db, now=NOW + timedelta(minutes=1), llm=hawkish_llm([]), llm_model="m", k=1)
+    assert out["stored"] is False and out["record"] == winner and len(seen) == 2
+
+
+def test_cli_dry_run_writes_no_record_and_no_audit_log(db, monkeypatch, capsys):
+    import sqlite3
+    import sys
+    import types
+    monkeypatch.setitem(sys.modules, "dotenv", types.SimpleNamespace(load_dotenv=lambda: None))    # 시험에서 .env 를 읽지 않는다
+    assert pipeline.main(["--no-llm", "--dry-run", "--freeze", "--db", str(db)]) == 0
+    out = capsys.readouterr().out
+    assert "미리보기" in out and "감사 로그" not in out
+    assert pipeline.latest_records(db, limit=5) == []
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'audit_log'").fetchone() is None
+
+
 def test_freeze_writes_once_and_never_on_or_after_meeting_day(db, tmp_path):
     out = pipeline.run(db, now=NOW, freeze_dir=tmp_path / "rec")
     assert out["frozen_path"] and out["frozen_path"].endswith("snap_BOK_20261126_asof_20261125.json")
@@ -117,6 +187,10 @@ def test_alerts_on_prob_shift_and_new_crisis_condition():
     assert pipeline.alerts(base, base) == []
     assert pipeline.alerts(cur, {**base, "meeting_date": "2026-10-22"})[0]["kind"] == "crisis_condition"   # 회의가 다르면 확률 비교 안 함
     assert [a["kind"] for a in pipeline.alerts(cur, None)] == ["crisis_condition"]
+    crisis = next(a for a in out if a["kind"] == "crisis_condition")                # 제목은 사람이 읽는 이름, 내부 이름은 따로
+    assert crisis["title"] == "금융 불안 조건 충족: VIX 30 이상(최근 5거래일 최고값)" and crisis["condition"] == "vix_ge_30_last_5d"
+    unknown = pipeline.alerts({**cur, "crisis_conditions": {"new_rule": True}}, None)[0]
+    assert unknown["title"].endswith("new_rule")                                    # 이름표가 없는 조건은 그대로 둔다(오류 없이)
 
 
 def test_latest_records_empty_db_and_naive_now_rejected(tmp_path, db):
@@ -164,3 +238,45 @@ def test_run_uses_version_registered_by_learning_loop(db):
     assert rec["model_version"] == "ord_logit@learn-test" and {k: rec["model_params"][k] for k in new} == new
     assert freeze.verify(rec) and rec["probs"] != first["probs"]
     assert pipeline.latest_records(db, limit=5)[-1]["payload_hash"] == first["payload_hash"]      # 이미 저장된 예측은 그대로다
+
+
+# ── 결합 지수용 계수(등록 후보가 승격됐을 때)와 신호 출처별 재계산
+def test_record_shape_is_unchanged_without_an_index(db):
+    rec = pipeline.build_record(ObservationStore(db), meetings.DocStore(db), as_of=AS_OF, now=NOW, params=PRIOR)
+    assert "model_index" not in rec and "market_input" not in rec and "index" not in rec["model_params"]
+    assert sorted(rec["model_params"]) == ["beta", "temperature", "theta_cut", "theta_hold", "weights"]
+
+
+def test_combined_params_use_the_market_signal_and_fall_back_without_it(db):
+    from macro import forecast
+    comb = {**PRIOR, "model_version": "combined@test", "index": dict(forecast.MARKET_SPEC)}
+    obs, docs = ObservationStore(db), meetings.DocStore(db)
+    missing = pipeline.build_record(obs, docs, as_of=AS_OF, now=NOW, params=comb)       # 통안증권 91일 값이 아직 없다
+    assert "model_index" not in missing and any("시장금리 입력이 없어" in w for w in missing["warnings"])
+    assert missing["model_version"] == forecast.current_params(forecast.PARAMS_PATH)["model_version"] and freeze.verify(missing)
+    for i in range(10):
+        d = (date(2026, 11, 24) - timedelta(days=i)).isoformat()
+        obs.add({"indicator": "KR_MSB91", "period": d, "vintage": d, "value": 2.75, "source": "t", "retrieved_at": "2026-11-25T00:00:00Z"})
+    rec = pipeline.build_record(obs, docs, as_of=AS_OF, now=NOW, params=comb)
+    plain = pipeline.build_record(obs, docs, as_of=AS_OF, now=NOW, params=PRIOR)
+    assert rec["market_input"] == {"period": "2026-11-24", "rate": 2.75, "base": 3.0, "base_period": "2026-11-24", "spread": -0.25, "m": -1.0}
+    assert rec["model_index"] == round(0.5 * rec["pressure_index"] + 0.5 * -1.0, 4) and rec["pressure_index"] == plain["pressure_index"]
+    assert rec["model_params"]["index"]["id"] == "combined_msb91@v1" and rec["model_version"] == "combined@test" and freeze.verify(rec)
+    expected = forecast.ordinal_probs(0.5 * plain["pressure_index"] - 0.5, -2.0, 2.0, 4.0, 1.0)
+    assert rec["probs"]["cut"] == pytest.approx(expected["cut"], abs=2e-4) and rec["probs"]["cut"] > plain["probs"]["cut"]
+
+
+def test_rule_track_equals_a_rules_only_record_and_differs_from_llm(db):
+    from macro import learning
+    obs, docs = ObservationStore(db), meetings.DocStore(db)
+    rules_rec = pipeline.build_record(obs, docs, as_of=AS_OF, now=NOW, params=PRIOR)
+    again = learning.rule_probs(rules_rec)                       # 규칙 신호 기록은 다시 계산해도 같은 확률이다
+    assert {k: round(v, 4) for k, v in again.items()} == rules_rec["probs"]
+
+    def llm(system, user):
+        fid = "KR_CPI.yoy" if "'inflation'" in system else json.loads(user.split("<features>")[1].split("</features>")[0])[0]["id"]
+        return reply("DOVISH", 0.9, fid)
+
+    llm_rec = pipeline.build_record(obs, docs, as_of=AS_OF, now=NOW, llm=llm, llm_model="m", k=1, params=PRIOR)
+    assert llm_rec["signal_source"] == "llm" and llm_rec["probs"] != rules_rec["probs"]
+    assert {k: round(v, 4) for k, v in learning.rule_probs(llm_rec).items()} == rules_rec["probs"]      # LLM 기록에서도 규칙 쪽은 같다

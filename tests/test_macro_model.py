@@ -105,3 +105,38 @@ def test_climatology_smoothing():
     assert m.climatology([]) == [1 / 3] * 3
     c = m.climatology([1] * 7 + [2] * 2)
     assert c == pytest.approx([1 / 12, 8 / 12, 3 / 12]) and min(c) > 0
+
+
+# ── 워크포워드와 신뢰구간
+def test_walk_forward_uses_only_earlier_points():
+    data = synthetic(40)
+    wf = m.walk_forward(data, min_train=24, temp_min=8)
+    assert sorted(wf) == list(range(24, 40))
+    assert all(abs(sum(o["probs"]) - 1) < 1e-9 for o in wf.values())
+    changed = data[:30] + [(p, 2 - y) for p, y in data[30:]]                 # 뒤쪽 결과를 뒤집어도 앞쪽 예측은 그대로다
+    again = m.walk_forward(changed, min_train=24, temp_min=8)
+    assert all(wf[i] == again[i] for i in range(24, 31)) and wf[35]["params"] != again[35]["params"]
+    assert wf[30] == m.walk_forward(data[:31], min_train=24, temp_min=8)[30]
+    assert all(wf[i]["temperature"] == 1.0 for i in range(24, 32)) and wf[24]["params"] == m.fit(data[:24])
+
+
+def test_walk_forward_boundaries():
+    data = synthetic(10)
+    assert m.walk_forward(data, min_train=10) == {} and m.walk_forward([], min_train=3) == {}
+    assert sorted(m.walk_forward(data, min_train=9)) == [9]
+    with pytest.raises(ValueError):
+        m.walk_forward(data, min_train=0)
+
+
+def test_wilson_interval_and_calibration_ci():
+    assert m.wilson(0, 0) == (0.0, 1.0)
+    lo, hi = m.wilson(5, 10)
+    assert round(lo, 3) == 0.237 and round(hi, 3) == 0.763                   # 10건 중 5건의 Wilson 95% 구간
+    lo, hi = m.wilson(0, 20)
+    assert lo == 0.0 and 0 < hi < 0.2
+    assert m.wilson(20, 20)[1] == 1.0
+    _, table = m.calibration([[0.0, 1.0, 0.0]] * 4, [1] * 4)
+    assert all(set(r) >= {"bin", "predicted", "observed", "count", "ci95", "within_ci"} for r in table)
+    _, bad = m.calibration([[0.1, 0.8, 0.1]] * 30, [0] * 30)                 # 80% 라고 한 구간이 한 번도 맞지 않았다
+    top = next(r for r in bad if r["bin"] == 0.9)
+    assert top["observed"] == 0.0 and top["within_ci"] is False and top["ci95"][1] < 0.8

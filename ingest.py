@@ -3,6 +3,8 @@
 - ECOS: ECOS_API_KEY 가 없으면 공개 샘플 키("sample", 요청당 10행)를 쓴다.
 - FRED: 키가 필요 없는 공개 CSV 를 쓴다.
 - 기록에 남기는 URL 에는 키 대신 {KEY} 를 넣는다.
+- 기본 조회 함수(session_get)는 연결을 재사용한다. 샘플 키 백필은 지표 하나에 수백 번 요청하는데,
+  requests.get 은 부를 때마다 TLS 연결을 새로 맺어 그만큼 느리다.
 """
 from __future__ import annotations
 
@@ -10,7 +12,7 @@ import csv
 import io
 import os
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import requests
 
@@ -18,10 +20,19 @@ ECOS_BASE = "https://ecos.bok.or.kr/api/StatisticSearch"
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 SAMPLE_KEY = "sample"
 SAMPLE_MAX_ROWS = 10
+_session: Optional[requests.Session] = None
 
 
 class IngestError(RuntimeError):
     pass
+
+
+def session_get(url: str, **kw: Any) -> Any:
+    """requests.get 과 같은 모양의 GET. 프로세스 안에서 연결 하나를 계속 쓴다(끊긴 연결은 _get 의 재시도가 받아 준다)."""
+    global _session
+    if _session is None:
+        _session = requests.Session()
+    return _session.get(url, **kw)
 
 
 def ecos_key() -> str:
@@ -55,7 +66,7 @@ def ecos_rows(
     end: str,
     item_path: str,
     *,
-    http: Callable[..., Any] = requests.get,
+    http: Callable[..., Any] = session_get,
     retries: int = 3,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[dict[str, Any]]:
@@ -85,7 +96,7 @@ def fred_rows(
     series_id: str,
     start: str,
     *,
-    http: Callable[..., Any] = requests.get,
+    http: Callable[..., Any] = session_get,
     retries: int = 3,
     sleep: Callable[[float], None] = time.sleep,
 ) -> list[dict[str, Any]]:

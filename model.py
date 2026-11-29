@@ -4,6 +4,7 @@
 - 자유 계수는 theta_cut, theta_hold, beta 3개뿐이다. 표본이 40여 회라 사전값 쪽으로 L2 벌점을 준다.
 - LOO: 회차 i 를 빼고 적합한 계수로 i 를 예측한다(out-of-fold).
 - T: out-of-fold 예측의 로그손실을 최소화하는 값. i 의 T 는 i 를 뺀 나머지로 구한다.
+- 워크포워드: i 를 그 전 회차만으로 적합해 예측한다(walk_forward). 미래 회차가 적합에 들어가지 않는 표본 외 성적이다.
 외부 최적화 라이브러리 없이 Nelder-Mead 를 직접 구현했다(의존성 추가 억제).
 """
 from __future__ import annotations
@@ -122,6 +123,23 @@ def loo(data: Sequence[Point], *, l2: float = 0.5) -> list[dict]:
     return out
 
 
+def walk_forward(data: Sequence[Point], *, min_train: int, temp_min: int = 8, l2: float = 0.5) -> dict[int, dict]:
+    """시간 순서 워크포워드(표본 외): i 번째 표본을 그 전 표본만으로 적합한 계수로 예측한다.
+
+    반환: {i: {probs, params, temperature}} (i = min_train .. len(data)-1). Temperature 도 그때까지의 워크포워드
+    예측으로만 맞추고, 그 예측이 temp_min 건보다 적으면 1.0 을 쓴다. LOO 와 달리 미래 표본이 적합에 들어가지 않는다."""
+    if min_train < 1:
+        raise ValueError("min_train 은 1 이상이어야 한다")
+    out: dict[int, dict] = {}
+    seen: list[tuple[float, dict[str, float], int]] = []
+    for i in range(min_train, len(data)):
+        params = fit(data[:i], l2=l2)
+        t = fit_temperature(seen) if len(seen) >= temp_min else 1.0
+        out[i] = {"probs": probs_vec(data[i][0], params, t), "params": params, "temperature": t}
+        seen.append((data[i][0], params, data[i][1]))
+    return out
+
+
 # ── 성과 지표 (확률 벡터는 [cut, hold, hike] 순서)
 def rps(probs: Sequence[float], y: int) -> float:
     """Ranked Probability Score(0=완벽, 낮을수록 좋음). 순서가 있는 3구간의 주지표."""
@@ -169,7 +187,8 @@ def bootstrap_ci(model_scores: Sequence[float], base_scores: Sequence[float], *,
 
 
 def calibration(preds: Sequence[Sequence[float]], ys: Sequence[int], bins: int = 5) -> tuple[float, list[dict]]:
-    """(ECE, 구간별 표). 3구간 확률을 모두 풀어(pooled) 예측 확률 대 실제 빈도를 본다."""
+    """(ECE, 구간별 표). 3구간 확률을 모두 풀어(pooled) 예측 확률 대 실제 빈도를 본다.
+    표의 ci95 는 실제 빈도의 Wilson 95% 신뢰구간이고, within_ci 는 평균 예측이 그 안에 드는지다(건수가 적은 구간은 구간이 넓다)."""
     cells: list[list[tuple[float, float]]] = [[] for _ in range(bins)]
     for p, y in zip(preds, ys):
         for k, v in enumerate(p):
@@ -181,8 +200,21 @@ def calibration(preds: Sequence[Sequence[float]], ys: Sequence[int], bins: int =
             continue
         mean_p, freq = sum(v for v, _ in c) / len(c), sum(o for _, o in c) / len(c)
         ece += len(c) / total * abs(mean_p - freq)
-        table.append({"bin": round((i + 0.5) / bins, 3), "predicted": round(mean_p, 4), "observed": round(freq, 4), "count": len(c)})
+        lo, hi = wilson(sum(o for _, o in c), len(c))
+        table.append({"bin": round((i + 0.5) / bins, 3), "predicted": round(mean_p, 4), "observed": round(freq, 4), "count": len(c),
+                      "ci95": [round(lo, 4), round(hi, 4)], "within_ci": lo <= mean_p <= hi})
     return (ece if total else 0.0), table
+
+
+def wilson(hits: float, n: int, z: float = 1.96) -> tuple[float, float]:
+    """이항 비율의 Wilson 95% 신뢰구간(표본이 적을 때도 0~1 을 벗어나지 않는다). n 이 0 이면 (0, 1)."""
+    if n <= 0:
+        return 0.0, 1.0
+    p = hits / n
+    den = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / den
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return max(0.0, mid - half), min(1.0, mid + half)
 
 
 def climatology(ys: Sequence[int], smoothing: float = 1.0) -> list[float]:

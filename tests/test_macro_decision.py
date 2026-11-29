@@ -1,5 +1,5 @@
 """최근 결정 배경(의결문 발췌), 다음 회의, 전문가 설문, 새로 조회 API."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -151,24 +151,106 @@ def test_dashboard_and_news_endpoints(db):
     assert c.get("/v1/news?days=0").status_code == 422 and c.get("/v1/news?days=999").status_code == 422
 
 
+KST = timezone(timedelta(hours=9))
+BIG = 1000          # 일일 상한을 따로 보지 않는 시험에서 쓰는 넉넉한 상한(모듈이 DB 하나를 같이 쓴다)
+
+
 def test_refresh_runs_once_per_cooldown(db):
     calls, t = [], [1000.0]
-    rec = pipeline.latest_records(db, limit=1)[0]
+    stored = pipeline.latest_records(db, limit=1)[0]
 
-    def runner():
+    def collector():
         calls.append(1)
-        return {"record": {**rec, "run_id": f"run-{len(calls)}"}, "stored": False, "alerts": []}
+        return {"collected": {"ok": 3, "total": 4}}
 
-    c = client(db, runner=runner, refresh_cooldown=600, clock=lambda: t[0])
+    c = client(db, refresh_runner=collector, refresh_cooldown=600, refresh_daily=BIG, clock=lambda: t[0])
     first = c.post("/v1/refresh").json()
-    assert first["refresh"]["refreshed"] is True and first["refresh"]["reason"] == "ok" and first["asOf"]["runId"] == "run-1"
+    assert first["refresh"]["refreshed"] is True and first["refresh"]["reason"] == "ok" and first["refresh"]["scope"] == "collect"
+    assert first["asOf"]["runId"] == stored["run_id"] and first["forecast"]["official"] is True     # 예측은 저장된 공식 기록 그대로다
     assert first["refresh"]["retryAfterSec"] == 600 and first["refresh"]["servedAt"].endswith("Z")
+    assert first["refresh"]["dailyLimit"] == BIG and first["refresh"]["nextAllowedAt"]
     t[0] += 100
     second = c.post("/v1/refresh").json()
     assert second["refresh"] == {**second["refresh"], "refreshed": False, "reason": "cooldown", "retryAfterSec": 500}
-    assert second["asOf"]["runId"] == "run-1" and len(calls) == 1          # 간격 안에서는 방금 결과를 그대로 준다
+    assert second["asOf"]["runId"] == stored["run_id"] and len(calls) == 1  # 간격 안에서는 다시 돌리지 않는다
     t[0] += 600
-    assert c.post("/v1/refresh").json()["asOf"]["runId"] == "run-2" and len(calls) == 2
+    third = c.post("/v1/refresh").json()
+    assert third["refresh"]["reason"] == "ok" and len(calls) == 2
+    assert third["refresh"]["dailyUsed"] == first["refresh"]["dailyUsed"] + 1
+
+
+def test_refresh_never_runs_the_official_runner_or_stores_a_forecast(db):
+    """새로 조회는 수집만 한다. 공식 실행기(runner)를 부르지 않고, 예측 기록 표에 한 줄도 더하지 않는다."""
+    before = pipeline.latest_records(db, limit=50)
+    official, collected = [], []
+    c = client(db, runner=lambda: official.append(1), refresh_runner=lambda: collected.append(1) or {},
+               refresh_cooldown=600, refresh_daily=BIG, clock=lambda: 7.0)
+    body = c.post("/v1/refresh").json()
+    assert body["refresh"]["reason"] == "ok" and collected == [1] and official == []
+    assert pipeline.latest_records(db, limit=50) == before
+    assert body["forecast"]["forecastId"] == before[0]["forecast_id"] and body["forecast"]["storedAt"] == before[0]["created_at"]
+    only = client(db, runner=lambda: official.append(1)).post("/v1/refresh").json()   # 공식 실행기만 있으면 새로 조회는 돌지 않는다
+    assert only["refresh"]["reason"] == "runner_unavailable" and official == []
+
+
+def test_refresh_daily_cap_returns_429_with_next_allowed_time(db, monkeypatch):
+    """간격은 지났는데 오늘 상한을 다 썼으면 429 와 다음 가능 시각. 간격 안의 요청은 전처럼 200 으로 최신 결과를 준다."""
+    t, calls = [0.0], []
+    wall = datetime(2026, 12, 1, 23, 0, tzinfo=KST)                     # 다음 날 0시(KST)까지 3600초
+    kw = dict(today=lambda: "2026-12-01", now=lambda: wall, refresh_runner=lambda: calls.append(1) or {},
+              refresh_cooldown=600, clock=lambda: t[0])
+    c = client(db, refresh_daily=2, **kw)
+    first = c.post("/v1/refresh").json()["refresh"]
+    assert (first["dailyUsed"], first["dailyLimit"], first["retryAfterSec"]) == (1, 2, 600)
+    assert first["nextAllowedAt"] == "2026-12-01T23:10:00+09:00"
+    t[0] += 600
+    second = c.post("/v1/refresh").json()["refresh"]
+    assert second["reason"] == "ok" and second["dailyUsed"] == 2 and second["retryAfterSec"] == 3600      # 상한에 닿으면 자정까지
+    assert second["nextAllowedAt"] == "2026-12-02T00:00:00+09:00"
+    inside = c.post("/v1/refresh")                                       # 간격 안: 화면의 두 번째 POST 는 계속 200
+    assert inside.status_code == 200 and inside.json()["refresh"]["reason"] == "cooldown" and inside.json()["refresh"]["retryAfterSec"] == 3600
+    t[0] += 600
+    res = c.post("/v1/refresh")
+    assert res.status_code == 429 and res.headers["retry-after"] == "3600" and res.headers["cache-control"] == "no-store"
+    assert res.json()["detail"] == {"error": "refresh_daily_limit", "message": res.json()["detail"]["message"], "retryAfterSec": 3600,
+                                    "nextAllowedAt": "2026-12-02T00:00:00+09:00", "dailyLimit": 2, "dailyUsed": 2}
+    assert len(calls) == 2 and "forecast" not in res.json()
+    st = c.get("/v1/refresh/status").json()
+    assert st["retryAfterSec"] == 3600 and st["dailyUsed"] == 2 and st["running"] is False
+    # 프로세스가 다시 떠도 횟수는 DB 에 남는다
+    assert client(db, refresh_daily=2, **kw).post("/v1/refresh").status_code == 429
+    # 날짜(KST)가 바뀌면 다시 된다
+    nxt = client(db, refresh_daily=2, **{**kw, "today": lambda: "2026-12-02", "now": lambda: wall + timedelta(hours=2)})
+    assert nxt.post("/v1/refresh").json()["refresh"]["dailyUsed"] == 1 and len(calls) == 3
+    # 상한은 환경변수로 정한다. 0·형식 오류는 기본값으로 돌아간다(설정 실수로 한도가 풀리지 않게)
+    for raw, want in (("3", 3), ("0", api.REFRESH_DAILY_DEFAULT), ("many", api.REFRESH_DAILY_DEFAULT)):
+        monkeypatch.setenv("MACRO_REFRESH_DAILY", raw)
+        assert client(db, **{**kw, "today": lambda: "2026-12-03"}).get("/v1/refresh/status").json()["dailyLimit"] == want
+    assert api.REFRESH_DAILY_DEFAULT == 6
+
+
+def test_refresh_cap_fails_closed_when_the_counter_is_unreadable(db, monkeypatch):
+    import sqlite3
+    calls = []
+
+    def locked(self, day, scope, key):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(api.guard.UsageCounter, "count", locked)
+    c = client(db, today=lambda: "2026-12-05", refresh_runner=lambda: calls.append(1) or {}, refresh_daily=5, clock=lambda: 1.0)
+    res = c.post("/v1/refresh")
+    assert res.status_code == 429 and calls == [] and "locked" not in res.text
+    monkeypatch.undo()
+
+    def cannot_write(self, day, scope, key, limit):                     # 읽기는 되는데 횟수를 올리지 못하는 경우
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(api.guard.UsageCounter, "hit", cannot_write)
+    c = client(db, today=lambda: "2026-12-06", refresh_runner=lambda: calls.append(1) or {}, refresh_daily=5, clock=lambda: 1.0)
+    res = c.post("/v1/refresh")
+    assert res.status_code == 429 and calls == [] and "readonly" not in res.text
+    assert res.json()["detail"]["retryAfterSec"] >= 1 and res.headers["retry-after"] == str(res.json()["detail"]["retryAfterSec"])
+    assert c.get("/v1/refresh/status").json()["running"] is False       # 시작하지 않았으므로 도는 중으로 남지 않는다
 
 
 def test_refresh_without_runner_or_on_failure_serves_latest(db):
@@ -183,7 +265,7 @@ def test_refresh_without_runner_or_on_failure_serves_latest(db):
         calls.append(1)
         raise RuntimeError("secret detail")
 
-    c = client(db, runner=boom, refresh_cooldown=600, clock=lambda: 5.0)
+    c = client(db, refresh_runner=boom, refresh_cooldown=600, refresh_daily=BIG, clock=lambda: 5.0)
     res = c.post("/v1/refresh")
     assert res.status_code == 200 and res.json()["refresh"]["reason"] == "run_failed" and "secret" not in res.text
     assert c.post("/v1/refresh").json()["refresh"]["reason"] == "cooldown" and len(calls) == 1   # 실패해도 간격을 지킨다
@@ -199,12 +281,14 @@ def test_refresh_in_background_reports_started_running_then_status(db):
     rec = pipeline.latest_records(db, limit=1)[0]
     pending, calls = [], []
 
-    def runner():
+    def collector():
         calls.append(1)
-        return {"record": {**rec, "run_id": "run-bg"}, "stored": False, "alerts": []}
+        return {"collected": {"ok": 1, "total": 1}}
 
-    c = client(db, runner=runner, refresh_cooldown=600, clock=lambda: 50.0, spawn=pending.append)
-    assert c.get("/v1/refresh/status").json() == {"running": False, "lastReason": None, "finishedAt": None, "retryAfterSec": 0}
+    c = client(db, refresh_runner=collector, refresh_cooldown=600, refresh_daily=BIG, clock=lambda: 50.0, spawn=pending.append)
+    idle = c.get("/v1/refresh/status").json()
+    assert idle == {**idle, "running": False, "lastReason": None, "finishedAt": None, "retryAfterSec": 0, "nextAllowedAt": None,
+                    "dailyLimit": BIG}
     first = c.post("/v1/refresh").json()
     assert first["refresh"]["reason"] == "started" and first["refresh"]["running"] is True and first["refresh"]["refreshed"] is False
     assert first["asOf"]["runId"] == rec["run_id"] and calls == []                 # 아직 안 돌았다: 저장된 최신 결과를 준다
@@ -215,7 +299,11 @@ def test_refresh_in_background_reports_started_running_then_status(db):
     st = c.get("/v1/refresh/status").json()
     assert st["running"] is False and st["lastReason"] == "ok" and st["finishedAt"].endswith("Z") and st["retryAfterSec"] == 600
     after = c.post("/v1/refresh").json()
-    assert after["refresh"]["reason"] == "cooldown" and after["asOf"]["runId"] == "run-bg" and calls == [1]
+    assert after["refresh"]["reason"] == "cooldown" and after["asOf"]["runId"] == rec["run_id"] and calls == [1]
+    import sqlite3
+    with sqlite3.connect(db) as conn:                                              # 감사 기록에는 범위와 건수만 남는다
+        event, ref, detail = conn.execute("SELECT event, ref, detail FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    assert event == "refresh" and ref is None and '"scope": "collect"' in detail and '"total": 1' in detail
 
 
 def test_refresh_background_failure_keeps_latest_and_hides_error(db):
@@ -225,7 +313,7 @@ def test_refresh_background_failure_keeps_latest_and_hides_error(db):
     def boom():
         raise RuntimeError("secret-token-abc")
 
-    c = client(db, runner=boom, refresh_cooldown=600, clock=lambda: 5.0, spawn=pending.append)
+    c = client(db, refresh_runner=boom, refresh_cooldown=600, refresh_daily=BIG, clock=lambda: 5.0, spawn=pending.append)
     assert c.post("/v1/refresh").json()["refresh"]["reason"] == "started"
     pending.pop()()                                                                 # 예외가 밖으로 새지 않는다
     st = c.get("/v1/refresh/status")

@@ -11,7 +11,7 @@ import re
 import unicodedata
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from .views import AGENT_NAMES, DISCLAIMERS, to_pct
+from .views import AGENT_NAMES, DISCLAIMERS, feature_labels, humanize, to_pct
 
 MAX_QUESTION = 300
 _NUM = re.compile(r"\d+(?:\.\d+)?")
@@ -85,6 +85,7 @@ def validate_output(text: str, allowed: Sequence[float], *, free_text: Sequence[
 def _agent_lines(record: Mapping[str, Any]) -> list[dict[str, Any]]:
     weights = (record.get("model_params") or {}).get("weights", {})
     feats = record.get("inputs", {}).get("features") or {}
+    names = feature_labels({"inputs": {"features": feats}})      # 근거 문장 속 피처 id(KR_EXPORTS.yoy_3m_avg 등)를 이름으로 바꾼다
     out = []
     for sig in record.get("agent_signals", []):
         agent = sig["agent"]
@@ -95,7 +96,7 @@ def _agent_lines(record: Mapping[str, Any]) -> list[dict[str, Any]]:
         out.append({"agent": agent, "name": AGENT_NAMES.get(agent, agent), "abstain": bool(sig.get("abstain")),
                     "direction": sig.get("direction", "NEUTRAL"), "strength": sig.get("strength", 0.0),
                     "source": sig.get("source", "rules"), "weight": weights.get(agent), "drivers": drivers,
-                    "rationale": sig.get("rationale", "")})
+                    "rationale": humanize(sig.get("rationale") or "", names)})
     return out
 
 

@@ -81,3 +81,36 @@ def test_append_only_triggers(tmp_path, sql):
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         conn.execute(sql)
     conn.close()
+
+
+def test_connections_close_when_the_with_block_ends(tmp_path):
+    """저장소가 여는 연결은 with 블록을 나가면 닫힌다(GC 를 기다리지 않는다). 닫힌 뒤에도 읽어 둔 값은 그대로 쓴다."""
+    import sqlite3
+    from macro import diagnosis, freeze, learning, meetings, newsfeed, policyfeed
+    from macro.store import ClosingConnection
+    db = tmp_path / "c.sqlite3"
+    stores = [ObservationStore(db), meetings.DocStore(db), newsfeed.NewsStore(db), policyfeed.PolicyStore(db),
+              freeze.SnapshotStore(db), diagnosis.DiagnosisStore(db), learning.LearningStore(db)]
+    for s in stores:
+        conn = s._connect()
+        assert isinstance(conn, ClosingConnection)
+        with conn:
+            one = conn.execute("SELECT 1").fetchone()[0]
+        assert one == 1
+        with pytest.raises(sqlite3.ProgrammingError):          # 닫힌 연결
+            conn.execute("SELECT 1")
+
+
+def test_closing_connection_commits_and_rolls_back(tmp_path):
+    import sqlite3
+    from macro.store import ClosingConnection
+    db = tmp_path / "t.sqlite3"
+    with sqlite3.connect(db, factory=ClosingConnection) as conn:
+        conn.execute("CREATE TABLE t (x)")
+        conn.execute("INSERT INTO t VALUES (1)")
+    with pytest.raises(RuntimeError):
+        with sqlite3.connect(db, factory=ClosingConnection) as conn:
+            conn.execute("INSERT INTO t VALUES (2)")
+            raise RuntimeError("중간 실패")
+    with sqlite3.connect(db, factory=ClosingConnection) as conn:
+        assert [r[0] for r in conn.execute("SELECT x FROM t")] == [1]      # 커밋된 것만 남고, 실패한 블록은 되돌려졌다

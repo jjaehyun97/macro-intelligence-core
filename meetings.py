@@ -27,6 +27,8 @@ from xml.etree import ElementTree
 
 import requests
 
+from .store import ClosingConnection
+
 BOK = "https://www.bok.or.kr"
 LIST_URL = BOK + "/portal/singl/crncyPolicyDrcMtg/listYear.do?mtgSe=A&menuNo=200755&pYear={year}"
 UA = {"User-Agent": "macro-intelligence/0.1"}
@@ -204,7 +206,7 @@ class DocStore:
             conn.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, factory=ClosingConnection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         return conn

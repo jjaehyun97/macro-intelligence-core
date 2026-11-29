@@ -142,7 +142,7 @@ def test_dashboard_carries_real_bundle_and_stored_diagnosis(tmp_path):
     client = TestClient(api.create_app(db_path=db, today=lambda: TODAY, backtest_path=tmp_path / "none.json"))
     real = client.get("/v1/dashboard/KR").json()["real"]
     assert set(real) == {"world", "markets", "household", "stress", "sectors", "targets", "transmission", "scenarios",
-                         "diagnosis", "learning"} and real["diagnosis"] is None and real["learning"] is None
+                         "diagnosis", "learning", "policy"} and real["diagnosis"] is None and real["learning"] is None
     assert real["world"]["countries"][0]["code"] == "KR" and real["world"]["countries"][0]["policyRate"]["value"] > 0
 
     rec = api.pipeline.latest_records(db, limit=1)[0]
@@ -172,3 +172,106 @@ def test_dashboard_carries_real_bundle_and_stored_diagnosis(tmp_path):
 
     assert api.write_diagnosis(db, rec, down, "m3", today) is False and len(calls) == 2 + api.DIAGNOSIS_TRIES
     assert client.get("/v1/dashboard/KR").json()["real"]["diagnosis"]["regime"] == "재시도"
+
+
+# ── 진단이 인용하는 모형 확률은 그날 저장된 예측의 것이어야 한다
+def test_prob_pct_matches_the_dashboard_rounding():
+    from macro import views
+    probs = {"cut": 0.005, "hold": 0.605, "hike": 0.39}                 # 각각 반올림하면 합이 100 이 안 되는 경우
+    assert dg.prob_pct(probs) == {k: views.to_pct(probs)[k] for k in ("hold", "hike", "cut")} and sum(dg.prob_pct(probs).values()) == 100
+    shuffled = {"hike": 0.39, "hold": 0.605, "cut": 0.005}              # DB 에서 읽은 기록은 키 순서가 다르다. 결과는 같아야 한다
+    assert views.to_pct(shuffled) == views.to_pct(probs) == views.to_pct(dict(sorted(probs.items())))
+    assert dg.prob_pct({"hold": 0.7}) == {"hold": 70} and dg.prob_pct({}) == {} and dg.prob_pct({"hold": "x", "hike": True}) == {}
+    assert dg.prob_pct({"cut": 0.0, "hold": 0.0, "hike": 0.0}) == {"hold": 0, "hike": 0, "cut": 0}     # 합이 0 이어도 오류 없이
+
+
+def test_consistent_compares_cited_probs_with_the_stored_forecast():
+    rec = {"probs": {"cut": 0.0026, "hold": 0.6061, "hike": 0.3913}}
+    cites = lambda **kv: {"facts": [{"id": f"prob.{k}", "value": v} for k, v in kv.items()] + [{"id": "rate.KR", "value": 3.25}]}
+    assert dg.cited_probs(cites(hold=61, hike=39)) == {"hold": 61, "hike": 39}
+    assert dg.consistent(cites(hold=61, hike=39), rec) is True
+    assert dg.consistent(cites(hold=72, hike=28), rec) is False        # 저장되지 않은 실행의 확률을 인용한 진단
+    assert dg.consistent(cites(hold=61), None) is False and dg.consistent(cites(hold=61), {"probs": {}}) is False
+    assert dg.consistent({"facts": [{"id": "rate.KR", "value": 3.25}]}, None) is True      # 확률을 인용하지 않았으면 대조할 것이 없다
+    assert dg.consistent({}, rec) is True and dg.consistent({"facts": None}, rec) is True
+    odd = {"probs": {"cut": 0.004, "hold": 0.603, "hike": 0.393}}       # 화면식(합 100)은 인하 1%, 옛 진단식(값마다 반올림)은 인하 0%
+    assert dg.prob_pct(odd["probs"]) == {"hold": 60, "hike": 39, "cut": 1} and round(0.004 * 100) == 0
+    assert dg.consistent(cites(cut=1, hold=60), odd) is True and dg.consistent(cites(cut=0, hold=60), odd) is True
+    assert dg.consistent(cites(cut=2), odd) is False and dg.consistent(cites(cut=1, hold=61), odd) is False
+
+
+def hawkish(system, user):
+    import json as _json
+    fid = "KR_CPI.yoy" if "'inflation'" in system else _json.loads(user.split("<features>")[1].split("</features>")[0])[0]["id"]
+    return _json.dumps({"direction": "HAWKISH", "strength": 0.9, "trend": "STABLE", "key_drivers": [{"feature_id": fid, "value": 0}],
+                        "rationale": "입력 지표에 근거한 판단"}, ensure_ascii=False)
+
+
+def citing_llm(seen):
+    """사실 목록에서 동결 확률을 읽어 요약에 그대로 쓰는 진단 LLM."""
+    def llm(system, user):
+        line = next(ln for ln in user.splitlines() if ln.startswith("prob.hold |"))
+        hold = line.split("|")[2].strip()
+        seen.append(hold)
+        return json.dumps({"regime": "점검", "headline": f"모형상 다음 회의 동결 확률은 {hold}입니다.",
+                           "causes": [{"title": "모형 확률", "body": f"동결 확률 {hold}", "evidence": ["prob.hold"]}]}, ensure_ascii=False)
+    return llm
+
+
+def test_diagnosis_cites_the_stored_forecast_even_when_a_later_run_would_differ(tmp_path, caplog):
+    """2026-11-29 운영 사례의 재현: 그날 저장분은 규칙 신호, 뒤의 실행은 LLM 신호. 진단은 저장분의 확률만 인용해야 한다."""
+    from datetime import timedelta
+    from macro import pipeline, views
+    db = tmp_path / "c.sqlite3"
+    seed(db)
+    stored = pipeline.run(db, now=NOW)["record"]                                    # 그날의 공식 예측(규칙 신호)
+    later = pipeline.run(db, now=NOW + timedelta(hours=12), llm=hawkish, llm_model="m", k=1)      # 같은 날(KST) 19시의 실행
+    unstored = pipeline.build_record(pipeline.ObservationStore(db), pipeline.meetings.DocStore(db), as_of=TODAY,
+                                     now=NOW + timedelta(hours=12), llm=hawkish, llm_model="m", k=1)
+    assert later["record"] == stored and views.to_pct(unstored["probs"]) != views.to_pct(stored["probs"])
+    seen = []
+    assert api.write_diagnosis(db, later["record"], citing_llm(seen), "diag-model", TODAY) is True
+    hold = views.to_pct(stored["probs"])["hold"]
+    assert seen == [f"{hold}%"]
+    client = TestClient(api.create_app(db_path=db, today=lambda: TODAY, backtest_path=tmp_path / "none.json"))
+    body = client.get("/v1/dashboard/KR").json()
+    diag = body["real"]["diagnosis"]
+    assert f"{hold}%" in diag["headline"] and body["forecast"]["probs"]["hold"] == hold      # 진단 문장 = 대시보드
+    assert client.get("/v1/forecasts/history").json()["items"][0]["probs"] == stored["probs"]  # = 이력
+    assert diag["forecast"] == {"forecastId": stored["forecast_id"], "payloadHash": stored["payload_hash"],
+                                "storedAt": stored["created_at"], "signalSource": "rules", "vintage": TODAY,
+                                "probs": dg.prob_pct(stored["probs"])}
+
+    # 저장되지 않은 기록으로 쓴 진단(옛 동작)은 화면에 내보내지 않는다
+    wrong = views.to_pct(unstored["probs"])["hold"]
+    assert api.write_diagnosis(db, unstored, citing_llm(seen), "diag-model", TODAY) is True and seen[-1] == f"{wrong}%"
+    with caplog.at_level("WARNING"):
+        assert dg.latest_view(db, TODAY) is None
+    assert "저장된 예측과 달라" in caplog.text
+    assert dg.DiagnosisStore(db).latest(TODAY)["regime"] == "점검"                   # 저장소에는 남아 있다(지우지 않는다)
+    assert client.get("/v1/dashboard/KR").json()["real"]["diagnosis"] is None
+    # 공식 기록으로 다시 쓰면 풀린다(다음 일일 실행이 하는 일)
+    assert api.write_diagnosis(db, stored, citing_llm(seen), "diag-model", TODAY) is True
+    assert client.get("/v1/dashboard/KR").json()["real"]["diagnosis"]["forecast"]["forecastId"] == stored["forecast_id"]
+
+
+def test_latest_view_handles_old_diagnoses_without_a_forecast_reference(tmp_path):
+    from macro import pipeline
+    db = tmp_path / "o.sqlite3"
+    seed(db)
+    stored = pipeline.run(db, now=NOW)["record"]
+    hold = dg.prob_pct(stored["probs"])["hold"]
+    store = dg.DiagnosisStore(db)
+    plain = {"regime": "r", "headline": "h", "facts": [{"id": "rate.KR", "value": 3.0}]}
+    store.save(TODAY, plain, "m", "t1")
+    assert dg.latest_view(db, TODAY)["regime"] == "r"                               # 확률을 인용하지 않은 옛 진단은 그대로 나간다
+    store.save(TODAY, {**plain, "facts": [{"id": "prob.hold", "value": hold}]}, "m", "t2")
+    assert dg.latest_view(db, TODAY) is not None                                    # 그날 저장분과 같은 확률을 인용한 옛 진단
+    store.save(TODAY, {**plain, "facts": [{"id": "prob.hold", "value": hold + 11}]}, "m", "t3")
+    assert dg.latest_view(db, TODAY) is None                                        # 운영의 2026-11-29 진단(72% 인용, 저장분 61%)과 같은 경우
+    ref = dg.forecast_ref(stored)
+    store.save(TODAY, {**plain, "facts": [{"id": "prob.hold", "value": hold}], "forecast": {**ref, "payloadHash": "sha256:other"}}, "m", "t4")
+    assert dg.latest_view(db, TODAY) is None                                        # 표시한 예측의 해시가 저장분과 다르다
+    store.save("2026-11-20", {**plain, "facts": [{"id": "prob.hold", "value": hold}]}, "m", "t5")
+    assert dg.latest_view(db, "2026-11-21") is None                                 # 그날 저장된 예측이 없는데 확률을 인용했다
+    assert dg.latest_view(tmp_path / "none.sqlite3", TODAY) is None                 # 진단이 없으면 None

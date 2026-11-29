@@ -1,22 +1,27 @@
-"""키 없이 열려 있는 해외·시장 소스 수집기 (BIS, ECB, OECD, Eurostat, World Bank, BLS, 미 재무부,
-바이낸스, CoinGecko, GDELT, 브라질 BCB·IBGE).
+"""키 없이 열려 있는 해외·시장 소스 수집기 (BIS, ECB, OECD, IMF, Eurostat, World Bank, BLS, 미 재무부,
+미 금융조사국(OFR), 일본 통계 대시보드(e-Stat), 바이낸스, CoinGecko, GDELT, 브라질 BCB·IBGE)와
+주요 중앙은행 회의 일정(정적 파일) 읽기.
 
-모든 함수는 `collect.Fetch` 와 같은 모양이다: (Indicator, start, end) -> [{period, value, source_url}].
+수집 함수는 모두 `collect.Fetch` 와 같은 모양이다: (Indicator, start, end) -> [{period, value, source_url}].
 응답 본문은 외부 입력이므로 숫자로 바뀌지 않는 값은 버리고, 형식이 다르면 IngestError 를 낸다.
 카탈로그의 code 만 URL 에 들어가며 사용자 입력은 쓰지 않는다.
+period 표기는 collect 와 같다: D=YYYY-MM-DD, M=YYYY-MM, Q=YYYYQn, A=YYYY.
 """
 from __future__ import annotations
 
 import csv
 import io
+import re
 import time
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
 import requests
+import yaml
 
-from .catalog import Indicator
+from .catalog import SOURCES, Indicator
 from .ingest import IngestError
 
 UA = {"User-Agent": "macro-intelligence/0.1"}
@@ -51,37 +56,89 @@ def _num(value: Any) -> Optional[float]:
     return out if out == out and abs(out) != float("inf") else None
 
 
+# 기관마다 다른 기간 표기를 이 프로젝트 표기로 맞춘다: 2026-Q3 -> 2026Q3, 2026-M09 -> 2026-09
+_PERIOD = {"D": re.compile(r"^(\d{4})-(\d{2})-(\d{2})"), "M": re.compile(r"^(\d{4})-M?(\d{2})(?!\d)"),
+           "Q": re.compile(r"^(\d{4})-?Q([1-4])$"), "A": re.compile(r"^(\d{4})$")}
+_JOIN = {"D": "{}-{}-{}", "M": "{}-{}", "Q": "{}Q{}", "A": "{}"}
+
+
+def norm_period(raw: Any, cycle: str) -> Optional[str]:
+    """주기에 맞는 표기로 바꾼다. 그 주기의 기간이 아니면 None(다른 주기의 행이 섞여 들어오지 않게 한다)."""
+    m = _PERIOD[cycle].match(str(raw).strip())
+    return _JOIN[cycle].format(*m.groups()) if m else None
+
+
+def _bound(d: date, cycle: str) -> str:
+    return {"D": d.isoformat(), "M": d.isoformat()[:7], "Q": f"{d.year}Q{(d.month - 1) // 3 + 1}", "A": str(d.year)}[cycle]
+
+
 def _rows(pairs: Any, start: date, end: date, cycle: str, url: str) -> list[dict[str, Any]]:
-    """(period, value) 쌍을 걸러 정렬한다. period 는 주기에 맞는 길이로 자른다."""
-    width = {"D": 10, "M": 7, "A": 4}[cycle]
-    lo, hi = start.isoformat()[:width], end.isoformat()[:width]
+    """(period, value) 쌍을 걸러 정렬한다. period 는 주기별 표기로 맞추고 [start, end] 가 든 기간만 남긴다."""
+    lo, hi = _bound(start, cycle), _bound(end, cycle)
     seen: dict[str, float] = {}
     for period, value in pairs:
-        p, v = str(period)[:width], _num(value)
-        if v is not None and len(p) == width and lo <= p <= hi:
+        p, v = norm_period(period, cycle), _num(value)
+        if v is not None and p is not None and lo <= p <= hi:
             seen[p] = v
     return [{"period": p, "value": seen[p], "source_url": url} for p in sorted(seen)]
 
 
-# ── SDMX CSV (BIS, ECB, OECD): code = "<dataflow>/<series key>"
+# ── SDMX CSV (BIS, ECB, OECD, IMF): code = "<dataflow>/<series key>[#열=값&열=값]"
+# '#' 뒤는 응답에서 한 계열만 고르는 조건이다. 여러 나라를 한 요청으로 받아(키에 JPN+CHN+…) 지표별로 나눠 쓸 때 붙인다.
+# 같은 주소는 잠깐 기억해 두므로 조건만 다른 지표들은 요청 한 번을 같이 쓴다(OECD 는 시간당 60건 제한).
 
 _SDMX = {
-    "bis": ("https://stats.bis.org/api/v2/data/dataflow/BIS/{flow}/1.0/{key}?startPeriod={start}&format=csv", {}),
+    "bis": ("https://stats.bis.org/api/v2/data/dataflow/BIS/{flow}/{version}/{key}?startPeriod={start}&format=csv", {}),
     "ecb": ("https://data-api.ecb.europa.eu/service/data/{flow}/{key}?startPeriod={start}&format=csvdata", {}),
     "oecd": ("https://sdmx.oecd.org/public/rest/data/{flow}/{key}?startPeriod={start}&format=csvfile",
              {"Accept": "application/vnd.sdmx.data+csv"}),
+    "imf": ("https://api.imf.org/external/sdmx/2.1/data/{flow}/{key}?startPeriod={start}",
+            {"Accept": "application/vnd.sdmx.data+csv;version=1.0.0"}),
 }
+_BIS_VERSION = {"WS_TC": "2.0"}       # BIS 는 흐름마다 버전이 다르다. 여기 없으면 1.0
+SDMX_TTL = 300.0                      # 묶음 요청 응답을 기억해 두는 시간(초)
+_sdmx_cache: dict[str, tuple[float, str]] = {}
 
 
-def fetch_sdmx(ind: Indicator, start: date, end: date, *, http: Http = requests.get) -> list[dict]:
+def _sdmx_start(start: date, cycle: str) -> str:
+    return {"D": start.isoformat(), "M": start.isoformat()[:7], "Q": f"{start.year}-Q{(start.month - 1) // 3 + 1}",
+            "A": str(start.year)}[cycle]
+
+
+def _sdmx_text(url: str, headers: dict[str, str], http: Http, shared: bool, clock: Callable[[], float]) -> str:
+    now = clock()
+    for k in [k for k, (at, _) in _sdmx_cache.items() if now - at > SDMX_TTL]:
+        del _sdmx_cache[k]
+    if shared and url in _sdmx_cache:
+        return _sdmx_cache[url][1]
+    text = _get(url, http, headers).text.lstrip("﻿")
+    if shared:
+        _sdmx_cache[url] = (now, text)
+    return text
+
+
+def fetch_sdmx(ind: Indicator, start: date, end: date, *, http: Http = requests.get,
+               clock: Callable[[], float] = time.monotonic) -> list[dict]:
     template, headers = _SDMX[ind.source]
-    flow, _, key = ind.code.partition("/")
-    since = start.isoformat() if ind.cycle == "D" else start.isoformat()[:7]
-    url = template.format(flow=flow, key=key, start=since)
-    reader = csv.DictReader(io.StringIO(_get(url, http, headers).text.lstrip("﻿")))
-    if not reader.fieldnames or not {"TIME_PERIOD", "OBS_VALUE"} <= set(reader.fieldnames):
+    path, _, select = ind.code.partition("#")
+    flow, _, key = path.partition("/")
+    want = dict(part.split("=", 1) for part in select.split("&") if "=" in part)
+    url = template.format(flow=flow, key=key, start=_sdmx_start(start, ind.cycle), version=_BIS_VERSION.get(flow, "1.0"))
+    reader = csv.DictReader(io.StringIO(_sdmx_text(url, headers, http, bool(want), clock)))
+    names = reader.fieldnames or []
+    if not {"TIME_PERIOD", "OBS_VALUE", *want} <= set(names):
         raise IngestError("SDMX CSV 형식이 아니다")
-    return _rows(((r["TIME_PERIOD"], r["OBS_VALUE"]) for r in reader), start, end, ind.cycle, url)
+    head = names[:names.index("TIME_PERIOD")]       # 기간 앞의 열(차원·계열 속성)이 같으면 같은 계열이다
+    series: set[tuple[str, ...]] = set()
+    pairs = []
+    for r in reader:
+        if any(r.get(col) != val for col, val in want.items()):
+            continue
+        series.add(tuple(r.get(col) or "" for col in head))
+        pairs.append((r["TIME_PERIOD"], r["OBS_VALUE"]))
+    if len(series) > 1:
+        raise IngestError(f"{ind.id}: SDMX 키가 하나의 계열을 가리키지 않는다({len(series)}개)")
+    return _rows(pairs, start, end, ind.cycle, url)
 
 
 def fetch_eurostat(ind: Indicator, start: date, end: date, *, http: Http = requests.get) -> list[dict]:
@@ -97,10 +154,10 @@ def fetch_eurostat(ind: Indicator, start: date, end: date, *, http: Http = reque
 
 
 def fetch_worldbank(ind: Indicator, start: date, end: date, *, http: Http = requests.get) -> list[dict]:
-    """code = "<국가>/<지표>". 연간."""
+    """code = "<국가>/<지표>[?source=<DB 번호>]". 연간. 세계경제전망(GEP)은 지표 뒤에 ?source=27 을 붙인다."""
     country, _, series = ind.code.partition("/")
-    url = (f"https://api.worldbank.org/v2/country/{country}/indicator/{series}"
-           f"?format=json&per_page=200&date={start.year}:{end.year}")
+    url = (f"https://api.worldbank.org/v2/country/{country}/indicator/{series}{'&' if '?' in series else '?'}"
+           f"format=json&per_page=200&date={start.year}:{end.year}")
     data = _json(url, http)
     if not isinstance(data, list) or len(data) < 2 or not isinstance(data[1], list):
         raise IngestError("World Bank 응답 형식이 다르다")
@@ -209,8 +266,82 @@ def fetch_ibge(ind: Indicator, start: date, end: date, *, http: Http = requests.
     return _rows(((f"{p[:4]}-{p[4:6]}", v) for p, v in serie.items()), start, end, "M", url)
 
 
-FETCHERS: dict[str, Callable[..., list[dict]]] = {
-    "bis": fetch_sdmx, "ecb": fetch_sdmx, "oecd": fetch_sdmx, "eurostat": fetch_eurostat, "worldbank": fetch_worldbank,
-    "bls": fetch_bls, "treasury": fetch_treasury, "binance": fetch_binance, "coingecko": fetch_coingecko,
-    "gdelt": fetch_gdelt, "bcb": fetch_bcb, "ibge": fetch_ibge,
+OFR_CSV = "https://www.financialresearch.gov/financial-stress-index/data/fsi.csv"
+
+
+def fetch_ofr(ind: Indicator, start: date, end: date, *, http: Http = requests.get) -> list[dict]:
+    """미 금융조사국(OFR) 금융스트레스지수. code = 열 이름("OFR FSI", "Credit" 등). 파일 하나에 2000년부터 전부 들어 있다."""
+    reader = csv.DictReader(io.StringIO(_get(OFR_CSV, http).text.lstrip("﻿")))
+    if not reader.fieldnames or not {"Date", ind.code} <= set(reader.fieldnames):
+        raise IngestError("OFR CSV 형식이 다르다")
+    return _rows(((r["Date"], r[ind.code]) for r in reader), start, end, "D", OFR_CSV)
+
+
+def _estat_time(raw: Any) -> str:
+    """e-Stat 대시보드의 시점 표기를 바꾼다: 20261000 -> 2026-10, 20263Q00 -> 2026Q3. 그 밖의 표기는 그대로 둬 걸러지게 한다."""
+    t = str(raw)
+    if len(t) == 8 and t[5] == "Q":
+        return f"{t[:4]}Q{t[4]}"
+    return f"{t[:4]}-{t[4:6]}" if len(t) == 8 and t.isdigit() else t
+
+
+def fetch_estat(ind: Indicator, start: date, end: date, *, http: Http = requests.get) -> list[dict]:
+    """일본 통계 대시보드(e-Stat). code = 지표 코드(IndicatorCode). 전국(00000) 값만 받는다. 월·분기."""
+    url = (f"https://dashboard.e-stat.go.jp/api/1.0/Json/getData?Lang=EN&IndicatorCode={ind.code}"
+           f"&RegionCode=00000&TimeFrom={start:%Y%m}00")
+    try:
+        body = _json(url, http)["GET_STATS"]
+        status = str(body["RESULT"]["status"])
+    except (KeyError, TypeError) as e:
+        raise IngestError("e-Stat 응답 형식이 다르다") from e
+    if status == "1":                               # 정상 종료, 해당 구간에 데이터 없음
+        return []
+    try:
+        objs = body["STATISTICAL_DATA"]["DATA_INF"]["DATA_OBJ"]
+    except (KeyError, TypeError) as e:
+        raise IngestError(f"e-Stat 요청 거부(status {status})" if status != "0" else "e-Stat 응답 형식이 다르다") from e
+    values = [o.get("VALUE") for o in (objs if isinstance(objs, list) else [objs]) if isinstance(o, dict)]
+    pairs = ((_estat_time(v.get("@time")), v.get("$")) for v in values
+             if isinstance(v, dict) and v.get("@regionCode", "00000") == "00000")
+    return _rows(pairs, start, end, ind.cycle, url)
+
+
+# ── 주요 중앙은행 회의 일정: 수집기가 아니라 사람이 공식 일정 페이지를 확인해 옮겨 둔 정적 파일을 읽는다.
+MEETINGS_PATH = Path(__file__).with_name("cb_meetings.yaml")
+_ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def central_bank_meetings(today: date, *, path: Optional[Path] = None) -> list[dict[str, Any]]:
+    """은행별로 today 이후 첫 회의를 돌려준다. 남은 일정이 없으면 decision 이 None 이고 stale 이 True 다(파일을 갱신해야 한다).
+
+    [{bank, name, country, start, decision, daysLeft, source, checked, note, stale}]. 일정 페이지 주소는 내보내지 않는다."""
+    try:
+        with open(path or MEETINGS_PATH, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+        checked, banks = str(data["checked"]), list(data["banks"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as e:
+        raise IngestError("중앙은행 회의 일정 파일을 읽을 수 없다") from e
+    out = []
+    for b in banks:
+        try:
+            meetings = sorted((str(m[0]), str(m[-1])) for m in b["meetings"])
+            base = {"bank": str(b["id"]), "name": str(b["name"]), "country": str(b["country"]), "source": str(b["source"]),
+                    "checked": checked, "note": str(b.get("note") or "")}
+        except (KeyError, TypeError, IndexError) as e:
+            raise IngestError("중앙은행 회의 일정 파일 형식이 다르다") from e
+        if not all(_ISO.match(d) for pair in meetings for d in pair) or any(a > z for a, z in meetings):
+            raise IngestError(f"중앙은행 회의 일정 날짜가 잘못됐다: {base['bank']}")
+        nxt = next(((a, z) for a, z in meetings if z >= today.isoformat()), None)
+        out.append({**base, "start": nxt and nxt[0], "decision": nxt and nxt[1],
+                    "daysLeft": nxt and (date.fromisoformat(nxt[1]) - today).days, "stale": nxt is None})
+    return out
+
+
+ALL_FETCHERS: dict[str, Callable[..., list[dict]]] = {
+    "bis": fetch_sdmx, "ecb": fetch_sdmx, "oecd": fetch_sdmx, "imf": fetch_sdmx, "eurostat": fetch_eurostat,
+    "worldbank": fetch_worldbank, "bls": fetch_bls, "treasury": fetch_treasury, "binance": fetch_binance,
+    "coingecko": fetch_coingecko, "gdelt": fetch_gdelt, "bcb": fetch_bcb, "ibge": fetch_ibge,
+    "ofr": fetch_ofr, "estat": fetch_estat,
 }
+# 수집에 쓰는 것은 카탈로그가 허용하는 소스 이름뿐이다. imf·ofr·estat 은 catalog.SOURCES 에 이름이 올라오면 저절로 등록된다.
+FETCHERS: dict[str, Callable[..., list[dict]]] = {k: f for k, f in ALL_FETCHERS.items() if k in SOURCES}

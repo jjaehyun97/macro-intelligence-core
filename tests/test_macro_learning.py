@@ -503,3 +503,247 @@ def test_cli_runs_cycle_and_rollback(db, capsys):
     assert "기록 12건" in capsys.readouterr().out
     assert L.main(["--db", str(db), "--date", "2026-06-18"]) == 0 and "건너뜀" in capsys.readouterr().out
     assert L.main(["--db", str(db), "--date", "2026-06-19", "--rollback", L.BOK_KEY]) == 2      # 되돌릴 버전이 없다
+
+
+# ── 도전자 등록부: 입력 구성이 다른 후보(결합 모형)
+SPEC = forecast.MARKET_SPEC
+
+
+def rival_rows(n=40, *, market_good=True):
+    """market_good: 결과가 시장 스프레드를 정확히 따라가고 압력 지수는 같은 신호에 잡음이 섞인 회의 표본(결합 지수가 더 정확하다).
+    market_good=False 면 압력 지수가 정확하고 스프레드는 결과와 반대로 움직인다."""
+    sig, junk = [0.9 * e for e in noise(n, 4)], noise(n, 11)
+    rows = []
+    for i in range(n):
+        y = 0 if sig[i] < -0.35 else 2 if sig[i] > 0.35 else 1
+        pressure = max(-1.0, min(1.0, sig[i] + 0.6 * junk[i])) if market_good else sig[i]
+        rows.append({"meeting_date": day("2021-01-14", 45 * i), "pressure": round(pressure, 4), "y": y, "quality": 1.0,
+                     "msb91_spread": round(0.25 * (sig[i] if market_good else -sig[i]), 4)})
+    return rows
+
+
+RIVAL = rival_rows()
+PLAIN30 = L.refit([(r["pressure"], r["y"]) for r in RIVAL[:30]], RIVAL[29]["meeting_date"], "2025-01-01")
+CALM = {"pressure": 0.0, "msb91_spread": 0.0}             # 오늘 입력: 두 모형 모두 동결 쪽
+TENSE = {"pressure": 0.0, "msb91_spread": 0.25}           # 오늘 입력: 스프레드만 인상 쪽
+
+
+def test_refit_with_index_keeps_the_spec_and_names_the_version():
+    plain = L.refit(DATA, "2025-12-01", "2026-01-01")
+    assert plain["model_version"] == "ord_logit@learn-n40-20260101" and "index" not in plain and L.index_of(plain) is None
+    comb = L.refit(DATA, "2025-12-01", "2026-01-01", index=SPEC)
+    assert comb["model_version"] == "combined_msb91-v1@learn-n40-20260101" and L.valid_params(comb)
+    assert comb["index"] == {k: SPEC[k] for k in forecast.INDEX_KEYS} and L.index_of(comb)["weight"] == 0.5
+    assert not L.valid_params({**comb, "index": {"id": "x"}})
+    assert L._x({"pressure": 0.4, "msb91_spread": 0.125}, None) == 0.4
+    assert L._x({"pressure": 0.4, "msb91_spread": 0.125}, SPEC) == pytest.approx(0.5 * 0.4 + 0.5 * 0.5)
+    assert L._x({"pressure": 0.4}, SPEC) is None and L._x({"pressure": 0.4, "msb91_spread": 0.1}, {**SPEC, "indicator": "OTHER"}) is None
+
+
+def test_registered_challenger_is_judged_by_the_same_guardrails():
+    champ = champion(PLAIN30, through=RIVAL[29]["meeting_date"])
+    alone = L.decide_bok(champ, None, RIVAL, "2026-01-01")                           # 등록 후보가 없으면 지금까지와 같다
+    assert "challengers" not in alone["metrics"] and alone["candidate"]["version"].startswith("ord_logit@learn")
+    d = L.decide_bok(champ, None, RIVAL, "2026-01-01", challengers=[SPEC], current=CALM)
+    m = d["metrics"]
+    assert d["action"] == "promote" and d["candidate"]["version"] == "combined_msb91-v1@learn-n40-20260101"
+    assert d["candidate"]["params"]["index"]["id"] == SPEC["id"] and m["picked"] == SPEC["id"] and "등록 후보 combined_msb91@v1" in d["reason"]
+    assert m["nOos"] == 10 and m["improvement"] >= L.BOK_MARGIN and m["tStat"] >= L.MIN_T and m["probShift"] <= L.MAX_PROB_SHIFT
+    assert m["challengers"][0]["index"] == SPEC["id"] and m["challengers"][0]["nOos"] == 10
+    assert m["walkForwardRps"] == alone["metrics"]["walkForwardRps"]                 # 추이에 쓰는 값은 현 구성 그대로다
+
+    tense = L.decide_bok(champ, None, RIVAL, "2026-01-01", challengers=[SPEC], current=TENSE)     # 오늘 입력에서 확률이 크게 갈린다
+    assert tense["action"] == "hold" and "지금 입력에서" in tense["reason"] and "자동 승격하지 않는다" in tense["reason"]
+    assert tense["metrics"]["probShift"] > L.MAX_PROB_SHIFT
+    few = L.decide_bok(champion(PLAIN30, through=RIVAL[37]["meeting_date"]), None, RIVAL, "2026-01-01", challengers=[SPEC], current=CALM)
+    assert few["action"] == "hold" and "2회로 4회보다 적다" in few["reason"] and few["metrics"]["challengers"][0]["nOos"] == 2
+    no_data = L.decide_bok(champ, None, [{k: v for k, v in r.items() if k != "msb91_spread"} for r in RIVAL], "2026-01-01",
+                           challengers=[SPEC], current=CALM)                         # 시장금리 값이 없으면 등록 후보는 견주지 않는다
+    assert "challengers" not in no_data["metrics"] and no_data["candidate"]["version"].startswith("ord_logit@learn")
+    unknown = L.decide_bok(champ, None, RIVAL, "2026-01-01", challengers=[{**SPEC, "indicator": "OTHER"}], current=CALM)
+    assert "challengers" not in unknown["metrics"]
+
+
+def test_challenger_with_noise_signal_is_not_promoted():
+    rows = rival_rows(market_good=False)                                             # 압력 지수가 맞고 스프레드는 반대로 움직인다
+    champ = champion(L.refit([(r["pressure"], r["y"]) for r in rows[:30]], rows[29]["meeting_date"], "2025-01-01"),
+                     through=rows[29]["meeting_date"])
+    d = L.decide_bok(champ, None, rows, "2026-01-01", challengers=[SPEC], current=CALM)
+    assert d["metrics"]["challengers"][0]["improvement"] < 0 and "picked" not in d["metrics"]
+    assert d["candidate"]["version"].startswith("ord_logit@learn")
+
+
+def test_promoted_challenger_is_rolled_back_when_the_previous_version_does_better():
+    rows = rival_rows(market_good=False)
+    good = L.refit([(r["pressure"], r["y"]) for r in rows[:30]], rows[29]["meeting_date"], "2025-01-01")
+    comb = {"theta_cut": -2.0, "theta_hold": 2.0, "beta": 6.0, "temperature": 1.0, "index": {k: SPEC[k] for k in forecast.INDEX_KEYS},
+            "trained_through": rows[29]["meeting_date"]}
+    champ = {"version": "combined-bad", "status": "promoted", "promoted_on": rows[29]["meeting_date"], "params": comb}
+    d = L.decide_bok(champ, {"version": "plain-good", "params": good}, rows, "2026-01-01")
+    assert d["action"] == "rollback" and d["candidate"]["version"] == "plain-good" and d["metrics"]["afterPromotionN"] == 10
+    assert d["metrics"]["previousRps"] < d["metrics"]["currentRps"]
+    stale = L.decide_bok(champ, None, [{k: v for k, v in r.items() if k != "msb91_spread"} for r in rows], "2026-01-01")
+    assert stale["action"] == "hold" and "시장금리 값 없음" in stale["reason"]        # 결합 계수인데 입력을 만들 수 없다
+
+
+def test_active_params_carry_the_index_and_reject_broken_ones(tmp_path):
+    db = tmp_path / "v.sqlite3"
+    store = L.LearningStore(db)
+    comb = L.refit(DATA, "2025-12-01", "2026-01-01", index=SPEC)
+    store.add_version(L.BOK_KEY, comb["model_version"], "promoted", comb, "2026-01-01", "테스트")
+    got = L.active_params(db)
+    assert got["index"]["id"] == SPEC["id"] and got["model_version"] == comb["model_version"]
+    assert forecast.current_params(db_path=db)["index"]["weight"] == 0.5
+    store.add_version(L.BOK_KEY, "broken", "promoted", {**comb, "index": {"id": "x", "weight": 9}}, "2026-01-02", "테스트")
+    assert L.active_params(db) is None                                               # 깨진 구성은 쓰지 않는다(파일 계수로 돌아간다)
+    assert "index" not in forecast.current_params(db_path=db)
+
+
+def _report(tmp_path, **combined):
+    path = tmp_path / "bt.json"
+    base = {"spec": dict(SPEC), "status": "evaluated", "passed": True, "formula": "x = 0.5·P + 0.5·m", "period": "2024-01-11 ~ 2026-11-26",
+            "evaluations": 24, "criteria": [{"id": 1, "text": "t", "passed": True, "combined": 0.07, "reference": 0.1}],
+            "rpss_vs_b2": {"value": 0.3}, "rpss_vs_ours": {"value": 0.1}}
+    path.write_text(json.dumps({"combined": {**base, **combined}}, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_challenger_registry_needs_a_passed_preregistered_evaluation(tmp_path):
+    book = tmp_path / "params" / "challengers.json"
+    assert L.registered_challengers(book) == []
+    for bad in (_report(tmp_path, passed=False), _report(tmp_path, status="insufficient"), _report(tmp_path, spec={"id": "other@v1"}),
+                tmp_path / "missing.json"):
+        with pytest.raises(ValueError):
+            L.register_challenger(SPEC["id"], "2026-11-30", report_path=bad, path=book)
+    with pytest.raises(ValueError):
+        L.register_challenger("unknown@v9", "2026-11-30", report_path=_report(tmp_path), path=book)
+    assert not book.exists()
+    entry = L.register_challenger(SPEC["id"], "2026-11-30", report_path=_report(tmp_path), path=book)
+    assert entry["registered_on"] == "2026-11-30" and entry["evidence"]["criteria"][0]["passed"] is True
+    again = L.register_challenger(SPEC["id"], "2026-12-05", report_path=_report(tmp_path), path=book)      # 이미 있으면 그대로
+    assert again["registered_on"] == "2026-11-30" and len(json.loads(book.read_text(encoding="utf-8"))["challengers"]) == 1
+    assert L.registered_challengers(book) == [dict(SPEC)]
+    book.write_text(json.dumps({"challengers": [{"id": "unknown@v9"}, {"id": SPEC["id"]}, {"id": SPEC["id"]}]}), encoding="utf-8")
+    assert L.registered_challengers(book) == [dict(SPEC)]                             # 모르는 id 와 중복은 뺀다
+    book.write_text("{", encoding="utf-8")
+    assert L.registered_challengers(book) == []
+    assert L.main(["--register", "unknown@v9"]) == 2
+
+
+def test_shipped_registry_matches_the_preregistered_spec():
+    """저장소에 든 등록부: 사전 등록 A 를 통과한 결합 모형 하나. 운영 계수 파일과는 별개다."""
+    assert L.registered_challengers() == [dict(SPEC)]
+    entry = json.loads(L.CHALLENGERS_PATH.read_text(encoding="utf-8"))["challengers"][0]
+    assert entry["id"] == "combined_msb91@v1" and all(c["passed"] for c in entry["evidence"]["criteria"])
+    assert "index" not in forecast.current_params(forecast.PARAMS_PATH)
+
+
+# ── 신호 출처별 병행 기록(규칙·LLM)
+FEATS = {"centralbank": [{"id": "KR_BASE_RATE.level", "label": "기준금리", "value": 3.0, "unit": "%", "as_of": "2026-02-20"},
+                         {"id": "KR_MSB1Y.spread_vs_base", "label": "스프레드", "value": 0.25, "unit": "%p", "as_of": "2026-02-20"}]}
+PRM = {"theta_cut": -2.0, "theta_hold": 2.0, "beta": 4.0, "temperature": 1.0, "weights": forecast.DEFAULT_WEIGHTS}
+
+
+def _track_snapshot(meeting, vintage, source, probs=None, **extra):
+    rule = forecast.ordinal_probs(forecast.pressure_index(L.rules.signals(FEATS))[0], -2.0, 2.0, 4.0, 1.0)
+    probs = probs or {k: round(v, 4) for k, v in rule.items()}
+    return _snapshot(meeting, vintage, probs, signal_source=source, model_params=PRM, inputs={"features": FEATS}, **extra)
+
+
+def test_rule_probs_recompute_from_sealed_inputs_without_llm():
+    rec = _track_snapshot("2026-02-26", "2026-02-20", "llm", {"cut": 0.1, "hold": 0.6, "hike": 0.3})
+    rule = L.rule_probs(rec)
+    pressure, _ = forecast.pressure_index(L.rules.signals(FEATS))
+    assert pressure > 0 and rule == forecast.ordinal_probs(pressure, -2.0, 2.0, 4.0, 1.0) and rule["hike"] > rule["cut"]
+    comb = {**PRM, "index": {k: SPEC[k] for k in forecast.INDEX_KEYS}}
+    assert L.rule_probs({**rec, "model_params": comb}) is None                       # 결합 계수인데 시장 입력이 기록에 없다
+    with_market = L.rule_probs({**rec, "model_params": comb, "market_input": {"m": -1.0}})
+    assert with_market["hike"] < rule["hike"]
+
+
+def test_signal_tracks_are_recorded_side_by_side_and_scored_after_the_meeting(tmp_path):
+    db = tmp_path / "tracks.sqlite3"
+    fill(db, "KR_BASE_RATE", daily("2026-01-01", [3.0] * 56 + [3.25] * 13))          # 02-26 회의에서 인상, 마지막 03-10
+    docs, snaps = meetings.DocStore(db), freeze.SnapshotStore(db)
+    docs.add_meeting("2026-01-15", None, "t")
+    docs.add_meeting("2026-02-26", None, "t")
+    llm_probs = {"cut": 0.1, "hold": 0.6, "hike": 0.3}
+    snaps.append(_track_snapshot("2026-01-15", "2026-01-13", "llm", llm_probs))      # 이미 지난 회의: 뒤늦게 채워 넣지 않는다
+    snaps.append(_track_snapshot("2026-02-26", "2026-02-20", "llm", llm_probs))      # LLM 신호였던 날: 두 벌
+    snaps.append(_track_snapshot("2026-02-26", "2026-02-23", "mixed", llm_probs))    # 일부만 LLM: LLM 쪽으로 남긴다
+    snaps.append(_track_snapshot("2026-02-26", "2026-02-24", "rules"))               # 규칙 신호였던 날: 규칙 쪽만
+    snaps.append(freeze.seal({"forecast_id": "fc_BOK_UNKNOWN_asof_20260222", "created_at": "2026-02-22T00:00:00Z", "inputs_hash": "sha256:x",
+                              "meeting_date": None, "inputs_vintage": "2026-02-22", "probs": llm_probs, "model_version": "ord_logit@loo-n47",
+                              "signal_source": "llm", "model_params": PRM, "inputs": {"features": FEATS}}))      # 회의 일정 없음
+    snaps.append(_snapshot("2026-02-26", "2026-02-21", llm_probs))                   # 옛 형식(신호 출처 없음)
+    broken = {**_track_snapshot("2026-02-26", "2026-02-19", "llm", llm_probs), "payload_hash": "sha256:bad"}
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("INSERT INTO forecast_snapshots VALUES (?, ?, ?, ?, ?)",
+                     (broken["forecast_id"], broken["created_at"], "sha256:x", "sha256:bad", json.dumps(broken)))
+    store, obs = L.LearningStore(db), ObservationStore(db)
+    assert L.record_signal_tracks(store, db, "2026-02-24") == {"recorded": 5, "rules": 3, "llm": 2, "skipped": 1}
+    assert L.record_signal_tracks(store, db, "2026-02-24")["recorded"] == 0          # 다시 돌려도 한 번만 남는다
+    preds = {p["pred_id"]: p for p in store.predictions("WHERE target LIKE 'BOK_RATE:%'")}
+    assert set(preds) == {f"BOK_RATE:{n}|2026-02-26|2026-02-{d}" for n, d in (("rules", 20), ("rules", 23), ("rules", 24), ("llm", 20), ("llm", 23))}
+    rule = preds["BOK_RATE:rules|2026-02-26|2026-02-20"]
+    assert rule["probs"] == preds["BOK_RATE:rules|2026-02-26|2026-02-24"]["probs"] and store.verify(rule)
+    assert rule["probs"]["up"] == round(L.rule_probs(_track_snapshot("2026-02-26", "2026-02-20", "llm"))["hike"], 6)
+    assert preds["BOK_RATE:llm|2026-02-26|2026-02-20"]["probs"] == {"down": 0.1, "hold": 0.6, "up": 0.3}
+    assert (rule["due_on"], rule["made_on"], rule["base_value"], rule["horizon"]) == ("2026-02-26", "2026-02-20", 3.0, "NEXT_MEETING")
+    assert rule["model_version"] == "ord_logit@loo-n47+rules" and preds["BOK_RATE:llm|2026-02-26|2026-02-23"]["model_version"].endswith("+mixed")
+
+    assert L.score_signal_tracks(store, obs, "2026-02-26") == {"scored": 0, "pending": 3, "broken": 0}     # 결과 미확정
+    assert L.score_signal_tracks(store, obs, "2026-03-10") == {"scored": 3, "pending": 0, "broken": 0}
+    assert L.score_signal_tracks(store, obs, "2026-03-11")["scored"] == 0
+    scored = {r["pred_id"]: json.loads(r["detail"]) for r in store._all("SELECT * FROM prediction_scores")}
+    # 규칙: 마지막 기록(02-24)과 두 출처가 함께 남긴 마지막 날(02-23)의 것. LLM: 02-23 하나(마지막이자 짝). 02-20 은 채점하지 않는다
+    assert {k: (v["last"], v["paired"]) for k, v in scored.items()} == {
+        "BOK_RATE:rules|2026-02-26|2026-02-24": (True, False), "BOK_RATE:rules|2026-02-26|2026-02-23": (False, True),
+        "BOK_RATE:llm|2026-02-26|2026-02-23": (True, True)}
+    view = L.signal_tracks_view(db, "2026-03-10")
+    assert view["recorded"]["rules"] == {"n": 3, "first": "2026-02-20", "last": "2026-02-24"} and view["recorded"]["llm"]["n"] == 2
+    assert view["scored"]["rules"]["n"] == 1 and view["scored"]["llm"]["n"] == 1 and view["paired"]["n"] == 1
+    pair = view["paired"]["meetings"][0]
+    assert (pair["meeting"], pair["madeOn"], pair["outcome"]) == ("2026-02-26", "2026-02-23", "up")
+    assert pair["llmRps"] == round(model.rps([0.1, 0.6, 0.3], 2), 4) and view["paired"]["rpsDiff"] == round(pair["llmRps"] - pair["rulesRps"], 4)
+    assert view["scored"]["llm"]["hits"] == 0 and "따로 부르지 않습니다" in view["note"]
+    live = L._live(store, "2026-03-10")
+    assert live["signalTracks"] == {"rules": {"n": 1, "rps": view["scored"]["rules"]["rps"]}, "llm": {"n": 1, "rps": pair["llmRps"]}}
+    assert live["n"] == 0 and live["baseline"]["n"] == 0 and "BOK_RATE:rules" not in live["byTarget"]       # 누적 채점 수에는 넣지 않는다
+    empty = L.signal_tracks_view(tmp_path / "none.sqlite3", "2026-03-10")
+    assert empty["paired"]["n"] == 0 and empty["scored"]["rules"] == {"n": 0, "rps": None, "brier": None, "hits": 0}
+
+
+def test_cycle_records_signal_tracks_and_summary_lists_challengers(db, tmp_path):
+    docs, snaps = meetings.DocStore(db), freeze.SnapshotStore(db)
+    docs.add_meeting("2026-07-16", None, "t")
+    snaps.append(_track_snapshot("2026-07-16", "2026-06-18", "llm", {"cut": 0.1, "hold": 0.6, "hike": 0.3}))
+    book = tmp_path / "challengers.json"
+    L.register_challenger(SPEC["id"], "2026-06-01", report_path=_report(tmp_path), path=book)
+    out = L.cycle(db, "2026-06-18", bok_rows=RIVAL, challengers_path=book)
+    assert out["detail"]["errors"] == [] and out["recorded"] == 12                   # 기준선 기록 수는 그대로다
+    assert out["detail"]["signalTracks"] == {"recorded": 2, "rules": 1, "llm": 1, "skipped": 0, "scored": 0, "pending": 0, "broken": 0}
+    bok = next(d for d in out["detail"]["decisions"] if d["model"] == L.BOK_KEY)
+    assert bok["metrics"]["challengers"][0]["index"] == SPEC["id"] and bok["action"] == "hold"      # 계수 파일의 seed 는 모든 회의를 이미 봤다
+    view = L.build_learning(db, "2026-06-18", challengers_path=book)
+    assert view["signalTracks"]["recorded"]["rules"]["n"] == 1 and view["signalTracks"]["paired"]["n"] == 0
+    assert view["nextScoring"]["open"] == 12                                         # 병행 기록은 '채점을 기다리는 예측' 수에 넣지 않는다
+    ch = view["challengers"][0]
+    assert (ch["id"], ch["registeredOn"], ch["known"]) == (SPEC["id"], "2026-06-01", True) and ch["lastJudged"]["index"] == SPEC["id"]
+    assert any("사전 등록" in s for s in view["limits"]) and view["scored"]["signalTracks"]["rules"] == {"n": 0, "rps": None}
+    assert L.build_learning(db, "2026-06-18", challengers_path=tmp_path / "none.json")["challengers"] == []
+    json.dumps(view, ensure_ascii=False, allow_nan=False)
+
+
+def test_readable_turns_internal_version_names_into_words():
+    """판정 사유 문장에 섞인 설정 이름을 화면용으로 풀어 쓴다(저장된 문장은 바꾸지 않는다)."""
+    text = "가장 나은 도전자 baseline:BOK@all-dir_recent 의 표본 외 RPS 개선 +1.2% 이 기준 5% 에 못 미친다"
+    out = L.readable(text)
+    assert "baseline:" not in out and "@" not in out
+    assert "가장 나은 도전자 '전체 기간·직전 변경 방향·경과 기간(182일) 조건' 설정의 표본 외 RPS 개선 +1.2%" in out
+    assert L.readable("baseline:KOSPI@w730: 지금 확률이 30%p 바뀐다") == "'최근 730일·조건 없음' 설정: 지금 확률이 30%p 바뀐다"
+    assert L.readable("baseline:FED@all-dir 로 되돌린다") == "'전체 기간·직전 변경 방향 조건' 설정 로 되돌린다"
+    combined = L.readable("새 회의 4회에서 등록 후보 combined_msb91@v1: 표본 외 RPS +6.0% 개선(t=2.1), 가드레일 통과")
+    assert "combined_msb91" not in combined and "결합 모형" in combined and "+6.0%" in combined
+    assert L.readable("표본 외 RPS 개선 +0.0% 이 기준 5% 에 못 미친다") == "표본 외 RPS 개선 +0.0% 이 기준 5% 에 못 미친다"
+    assert L.readable(None) is None

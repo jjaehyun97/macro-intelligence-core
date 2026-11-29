@@ -224,6 +224,7 @@ def test_transmission_compares_before_and_after_the_rate_change():
     assert _ind(cyc, "KR_HOUSEHOLD_CREDIT")["status"] == "no_data_after"            # 변경 뒤에 시작한 분기가 아직 없다
     assert (base["cycle"], loan["cycle"], _ind(cyc, "KR_HOUSEHOLD_CREDIT")["cycle"]) == ("D", "M", "Q")    # 주기는 기간 표기로 가른다
     assert [s["key"] for s in cyc["stages"]] == ["policy", "market", "lending", "credit", "housing", "consumption"]
+    assert "no_data_after" not in tr["rule"] and "발표 전" in tr["rule"]                 # 설명 문장에는 내부 상태 이름을 쓰지 않는다
     assert "SECRETKEY" not in json.dumps(tr, ensure_ascii=False) and "단정할 수 없습니다" in tr["note"]
 
 
@@ -334,6 +335,9 @@ def test_selected_config_is_flagged_and_scored_after_the_selection_date():
     assert set(one) == {"n", "from", "to", "rps", "rpsNoChange", "rpsUniform"}
     assert sel["scoreAfter"]["12M"] is None                                          # 선택 뒤에 낸 12개월 예측은 아직 결과가 없다
     assert any("전체 이력 점수로 골랐습니다" in c and "원/달러 환율" in c for c in out["caveats"])
+    words = ("nIndependent", "scoreAfter", "headline", "selection.", "changes·turns", "BOK ")          # 응답 필드 이름·대상 id
+    texts = [*out["caveats"], out["method"], out["scoreMethod"], *(t["selection"]["note"] for t in out["targets"] if t["selection"])]
+    assert len(out["caveats"]) <= 8 and not any(w in text for w in words for text in texts)                  # 웹은 주의 문구를 8개까지 싣는다
     plain = b.build_targets(obs, as_of)                                              # 선택 정보가 없으면(기본 설정) 표시도 없다
     assert all(t["selection"] is None for t in plain["targets"]) and not any("골랐습니다" in c for c in plain["caveats"])
     late = b.build_targets(obs, as_of, None, {"USDKRW": {"selectedOn": as_of, "status": "promoted"}})["targets"][1]["selection"]

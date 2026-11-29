@@ -9,6 +9,9 @@ Google 뉴스 RSS(키 불필요)에서 금통위·기준금리 기사 목록을 
 - 전문가 전망은 제목의 정형 표현만 정규식으로 읽는다("채권전문가 54% … 인상", "19명 전문가 중 18명 … 인상",
   "전문가 10명 전원 … 인상"). LLM 을 쓰지 않으므로 같은 제목이면 결과가 같다.
 - 전문가 전망은 모형 확률의 입력이 아니다. 검증 이력이 없어서, 모형과 나란히 보여 주는 참고 정보로만 쓴다.
+- 출처를 늘릴 때는 이용조건을 먼저 확인한다. 2026-11-29 에 확인한 결과 연합뉴스·연합인포맥스 RSS 는 공개 서비스에서
+  제목·링크를 싣는 것이 허용되는지 분명하지 않아 넣지 않았다. Google 뉴스 RSS 도 피드 안에 "개인용·비상업적 피드 리더"
+  용도라고 적혀 있어 계속 쓸지는 사용자 결정이 필요하다(근거 문구는 docs/macro/newsfeed.md 의 "이용조건").
 """
 from __future__ import annotations
 
@@ -25,6 +28,8 @@ from typing import Any, Callable, Optional, Sequence
 from urllib.parse import quote
 
 import requests
+
+from .store import ClosingConnection
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "macro.sqlite3"
@@ -146,7 +151,7 @@ class NewsStore:
             conn.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, factory=ClosingConnection)
         conn.row_factory = sqlite3.Row
         return conn
 

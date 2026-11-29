@@ -15,6 +15,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Mapping
 
+from .store import ClosingConnection
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS forecast_snapshots (
     forecast_id  TEXT PRIMARY KEY,
@@ -60,7 +62,7 @@ class SnapshotStore:
             conn.executescript(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, factory=ClosingConnection)
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
 

@@ -1,0 +1,1415 @@
+{
+ "schema": 1,
+ "retrieved_at": "2026-11-29T15:29:44Z",
+ "period": "2008-03-01 ~ 2020-12-31",
+ "sources": {
+  "meetings": "한국은행 통화정책방향 결정회의 일정(연도별 목록)",
+  "rate": "한국은행 ECOS 722Y001/0101000 기준금리(일)",
+  "msb91": "한국은행 ECOS 817Y002/010400000 통안증권 91일(일)"
+ },
+ "rule": "결과 = 회의 전날 대 다음 날 기준금리. 스프레드 = 회의 이틀 전까지의 마지막 통안증권 91일 − 그날의 기준금리.",
+ "rows": [
+  {
+   "meeting_date": "2008-03-07",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 5.0,
+   "rate_after": 5.0,
+   "msb91": 4.91,
+   "msb91_period": "2008-03-05",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-04-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 5.0,
+   "rate_after": 5.0,
+   "msb91": 5.06,
+   "msb91_period": "2008-04-08",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-05-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 5.0,
+   "rate_after": 5.0,
+   "msb91": 5.0,
+   "msb91_period": "2008-05-06",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-06-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 5.0,
+   "rate_after": 5.0,
+   "msb91": 5.14,
+   "msb91_period": "2008-06-10",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-07-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 5.0,
+   "rate_after": 5.0,
+   "msb91": 5.18,
+   "msb91_period": "2008-07-08",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-08-07",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 5.0,
+   "rate_after": 5.25,
+   "msb91": 5.3,
+   "msb91_period": "2008-08-05",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-09-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 5.25,
+   "rate_after": 5.25,
+   "msb91": 5.34,
+   "msb91_period": "2008-09-09",
+   "base_at_msb91": 5.25
+  },
+  {
+   "meeting_date": "2008-10-09",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 5.25,
+   "rate_after": 5.0,
+   "msb91": 5.4,
+   "msb91_period": "2008-10-07",
+   "base_at_msb91": 5.25
+  },
+  {
+   "meeting_date": "2008-10-27",
+   "label": "cut",
+   "change_bp": -75,
+   "rate_before": 5.0,
+   "rate_after": 4.25,
+   "msb91": 5.19,
+   "msb91_period": "2008-10-24",
+   "base_at_msb91": 5.0
+  },
+  {
+   "meeting_date": "2008-11-07",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 4.25,
+   "rate_after": 4.0,
+   "msb91": 4.99,
+   "msb91_period": "2008-11-05",
+   "base_at_msb91": 4.25
+  },
+  {
+   "meeting_date": "2008-12-11",
+   "label": "cut",
+   "change_bp": -100,
+   "rate_before": 4.0,
+   "rate_after": 3.0,
+   "msb91": 3.73,
+   "msb91_period": "2008-12-09",
+   "base_at_msb91": 4.0
+  },
+  {
+   "meeting_date": "2009-01-09",
+   "label": "cut",
+   "change_bp": -50,
+   "rate_before": 3.0,
+   "rate_after": 2.5,
+   "msb91": 2.47,
+   "msb91_period": "2009-01-07",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2009-02-12",
+   "label": "cut",
+   "change_bp": -50,
+   "rate_before": 2.5,
+   "rate_after": 2.0,
+   "msb91": 1.98,
+   "msb91_period": "2009-02-10",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2009-03-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 1.68,
+   "msb91_period": "2009-03-10",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-04-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 1.87,
+   "msb91_period": "2009-04-07",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-05-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.07,
+   "msb91_period": "2009-05-08",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-06-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.18,
+   "msb91_period": "2009-06-09",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-07-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.07,
+   "msb91_period": "2009-07-07",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-08-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.23,
+   "msb91_period": "2009-08-07",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-09-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.23,
+   "msb91_period": "2009-09-08",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-10-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.45,
+   "msb91_period": "2009-10-07",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-11-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.19,
+   "msb91_period": "2009-11-10",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2009-12-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.22,
+   "msb91_period": "2009-12-08",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-01-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.4,
+   "msb91_period": "2010-01-06",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-02-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.27,
+   "msb91_period": "2010-02-09",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-03-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.21,
+   "msb91_period": "2010-03-09",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-04-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.14,
+   "msb91_period": "2010-04-07",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-05-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.13,
+   "msb91_period": "2010-05-10",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-06-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.14,
+   "msb91_period": "2010-06-08",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-07-09",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 2.0,
+   "rate_after": 2.25,
+   "msb91": 2.25,
+   "msb91_period": "2010-07-07",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2010-08-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.25,
+   "rate_after": 2.25,
+   "msb91": 2.49,
+   "msb91_period": "2010-08-10",
+   "base_at_msb91": 2.25
+  },
+  {
+   "meeting_date": "2010-09-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.25,
+   "rate_after": 2.25,
+   "msb91": 2.64,
+   "msb91_period": "2010-09-07",
+   "base_at_msb91": 2.25
+  },
+  {
+   "meeting_date": "2010-10-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.25,
+   "rate_after": 2.25,
+   "msb91": 2.58,
+   "msb91_period": "2010-10-12",
+   "base_at_msb91": 2.25
+  },
+  {
+   "meeting_date": "2010-11-16",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 2.25,
+   "rate_after": 2.5,
+   "msb91": 2.51,
+   "msb91_period": "2010-11-12",
+   "base_at_msb91": 2.25
+  },
+  {
+   "meeting_date": "2010-12-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.63,
+   "msb91_period": "2010-12-07",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2011-01-13",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 2.5,
+   "rate_after": 2.75,
+   "msb91": 2.66,
+   "msb91_period": "2011-01-11",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2011-02-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 3.08,
+   "msb91_period": "2011-02-09",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2011-03-10",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 2.75,
+   "rate_after": 3.0,
+   "msb91": 3.25,
+   "msb91_period": "2011-03-08",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2011-04-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.0,
+   "rate_after": 3.0,
+   "msb91": 3.3,
+   "msb91_period": "2011-04-08",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2011-05-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.0,
+   "rate_after": 3.0,
+   "msb91": 3.4,
+   "msb91_period": "2011-05-11",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2011-06-10",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 3.0,
+   "rate_after": 3.25,
+   "msb91": 3.29,
+   "msb91_period": "2011-06-08",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2011-07-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.4,
+   "msb91_period": "2011-07-12",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2011-08-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.45,
+   "msb91_period": "2011-08-09",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2011-09-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.28,
+   "msb91_period": "2011-09-06",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2011-10-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.34,
+   "msb91_period": "2011-10-11",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2011-11-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.44,
+   "msb91_period": "2011-11-09",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2011-12-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.46,
+   "msb91_period": "2011-12-06",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-01-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.45,
+   "msb91_period": "2012-01-11",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-02-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.42,
+   "msb91_period": "2012-02-07",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-03-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.45,
+   "msb91_period": "2012-03-06",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-04-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.4,
+   "msb91_period": "2012-04-10",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-05-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.37,
+   "msb91_period": "2012-05-08",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-06-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.25,
+   "rate_after": 3.25,
+   "msb91": 3.3,
+   "msb91_period": "2012-06-05",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-07-12",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 3.25,
+   "rate_after": 3.0,
+   "msb91": 3.26,
+   "msb91_period": "2012-07-10",
+   "base_at_msb91": 3.25
+  },
+  {
+   "meeting_date": "2012-08-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.0,
+   "rate_after": 3.0,
+   "msb91": 2.77,
+   "msb91_period": "2012-08-07",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2012-09-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 3.0,
+   "rate_after": 3.0,
+   "msb91": 2.82,
+   "msb91_period": "2012-09-11",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2012-10-11",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 3.0,
+   "rate_after": 2.75,
+   "msb91": 2.83,
+   "msb91_period": "2012-10-09",
+   "base_at_msb91": 3.0
+  },
+  {
+   "meeting_date": "2012-11-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 2.78,
+   "msb91_period": "2012-11-07",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2012-12-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 2.78,
+   "msb91_period": "2012-12-11",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2013-01-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 2.72,
+   "msb91_period": "2013-01-09",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2013-02-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 2.69,
+   "msb91_period": "2013-02-12",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2013-03-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 2.6,
+   "msb91_period": "2013-03-12",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2013-04-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.75,
+   "rate_after": 2.75,
+   "msb91": 2.54,
+   "msb91_period": "2013-04-09",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2013-05-09",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 2.75,
+   "rate_after": 2.5,
+   "msb91": 2.69,
+   "msb91_period": "2013-05-07",
+   "base_at_msb91": 2.75
+  },
+  {
+   "meeting_date": "2013-06-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.55,
+   "msb91_period": "2013-06-11",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2013-07-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.52,
+   "msb91_period": "2013-07-09",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2013-08-08",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.55,
+   "msb91_period": "2013-08-06",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2013-09-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.59,
+   "msb91_period": "2013-09-10",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2013-10-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.57,
+   "msb91_period": "2013-10-08",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2013-11-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.596,
+   "msb91_period": "2013-11-12",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2013-12-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.585,
+   "msb91_period": "2013-12-10",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-01-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.543,
+   "msb91_period": "2014-01-07",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-02-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.537,
+   "msb91_period": "2014-02-11",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-03-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.58,
+   "msb91_period": "2014-03-11",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-04-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.576,
+   "msb91_period": "2014-04-08",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-05-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.579,
+   "msb91_period": "2014-05-07",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-06-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.576,
+   "msb91_period": "2014-06-10",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-07-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.5,
+   "rate_after": 2.5,
+   "msb91": 2.553,
+   "msb91_period": "2014-07-08",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-08-14",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 2.5,
+   "rate_after": 2.25,
+   "msb91": 2.393,
+   "msb91_period": "2014-08-12",
+   "base_at_msb91": 2.5
+  },
+  {
+   "meeting_date": "2014-09-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.25,
+   "rate_after": 2.25,
+   "msb91": 2.291,
+   "msb91_period": "2014-09-05",
+   "base_at_msb91": 2.25
+  },
+  {
+   "meeting_date": "2014-10-15",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 2.25,
+   "rate_after": 2.0,
+   "msb91": 2.157,
+   "msb91_period": "2014-10-13",
+   "base_at_msb91": 2.25
+  },
+  {
+   "meeting_date": "2014-11-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.034,
+   "msb91_period": "2014-11-11",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2014-12-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 2.055,
+   "msb91_period": "2014-12-09",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2015-01-15",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 1.983,
+   "msb91_period": "2015-01-13",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2015-02-17",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 2.0,
+   "rate_after": 2.0,
+   "msb91": 1.998,
+   "msb91_period": "2015-02-13",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2015-03-12",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 2.0,
+   "rate_after": 1.75,
+   "msb91": 1.917,
+   "msb91_period": "2015-03-10",
+   "base_at_msb91": 2.0
+  },
+  {
+   "meeting_date": "2015-04-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.75,
+   "rate_after": 1.75,
+   "msb91": 1.697,
+   "msb91_period": "2015-04-07",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2015-05-15",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.75,
+   "rate_after": 1.75,
+   "msb91": 1.708,
+   "msb91_period": "2015-05-13",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2015-06-11",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 1.75,
+   "rate_after": 1.5,
+   "msb91": 1.629,
+   "msb91_period": "2015-06-09",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2015-07-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.565,
+   "msb91_period": "2015-07-07",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2015-08-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.524,
+   "msb91_period": "2015-08-11",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2015-09-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.531,
+   "msb91_period": "2015-09-09",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2015-10-15",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.527,
+   "msb91_period": "2015-10-13",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2015-11-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.577,
+   "msb91_period": "2015-11-10",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2015-12-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.562,
+   "msb91_period": "2015-12-08",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-01-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.517,
+   "msb91_period": "2016-01-12",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-02-16",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.458,
+   "msb91_period": "2016-02-12",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-03-10",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.478,
+   "msb91_period": "2016-03-08",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-04-19",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.518,
+   "msb91_period": "2016-04-15",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-05-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.461,
+   "msb91_period": "2016-05-11",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-06-09",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 1.5,
+   "rate_after": 1.25,
+   "msb91": 1.443,
+   "msb91_period": "2016-06-07",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2016-07-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.247,
+   "msb91_period": "2016-07-12",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2016-08-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.252,
+   "msb91_period": "2016-08-09",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2016-09-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.277,
+   "msb91_period": "2016-09-07",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2016-10-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.342,
+   "msb91_period": "2016-10-11",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2016-11-11",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.352,
+   "msb91_period": "2016-11-09",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2016-12-15",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.423,
+   "msb91_period": "2016-12-13",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-01-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.333,
+   "msb91_period": "2017-01-11",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-02-23",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.325,
+   "msb91_period": "2017-02-21",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-04-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.312,
+   "msb91_period": "2017-04-11",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-05-25",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.27,
+   "msb91_period": "2017-05-23",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-07-13",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.285,
+   "msb91_period": "2017-07-11",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-08-31",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.26,
+   "msb91_period": "2017-08-29",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-10-19",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.311,
+   "msb91_period": "2017-10-17",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2017-11-30",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 1.25,
+   "rate_after": 1.5,
+   "msb91": 1.512,
+   "msb91_period": "2017-11-28",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2018-01-18",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.535,
+   "msb91_period": "2018-01-16",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-02-27",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.539,
+   "msb91_period": "2018-02-23",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-04-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.549,
+   "msb91_period": "2018-04-10",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-05-24",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.563,
+   "msb91_period": "2018-05-21",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-07-12",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.54,
+   "msb91_period": "2018-07-10",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-08-31",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.568,
+   "msb91_period": "2018-08-29",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-10-18",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.666,
+   "msb91_period": "2018-10-16",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2018-11-30",
+   "label": "hike",
+   "change_bp": 25,
+   "rate_before": 1.5,
+   "rate_after": 1.75,
+   "msb91": 1.722,
+   "msb91_period": "2018-11-28",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2019-01-24",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.75,
+   "rate_after": 1.75,
+   "msb91": 1.748,
+   "msb91_period": "2019-01-22",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2019-02-28",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.75,
+   "rate_after": 1.75,
+   "msb91": 1.765,
+   "msb91_period": "2019-02-26",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2019-04-18",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.75,
+   "rate_after": 1.75,
+   "msb91": 1.765,
+   "msb91_period": "2019-04-16",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2019-05-31",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.75,
+   "rate_after": 1.75,
+   "msb91": 1.68,
+   "msb91_period": "2019-05-29",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2019-07-18",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 1.75,
+   "rate_after": 1.5,
+   "msb91": 1.543,
+   "msb91_period": "2019-07-16",
+   "base_at_msb91": 1.75
+  },
+  {
+   "meeting_date": "2019-08-30",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.5,
+   "rate_after": 1.5,
+   "msb91": 1.282,
+   "msb91_period": "2019-08-28",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2019-10-16",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 1.5,
+   "rate_after": 1.25,
+   "msb91": 1.299,
+   "msb91_period": "2019-10-14",
+   "base_at_msb91": 1.5
+  },
+  {
+   "meeting_date": "2019-11-29",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.34,
+   "msb91_period": "2019-11-27",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2020-01-17",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.293,
+   "msb91_period": "2020-01-15",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2020-02-27",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 1.25,
+   "rate_after": 1.25,
+   "msb91": 1.138,
+   "msb91_period": "2020-02-25",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2020-03-16",
+   "label": "cut",
+   "change_bp": -50,
+   "rate_before": 1.25,
+   "rate_after": 0.75,
+   "msb91": 1.077,
+   "msb91_period": "2020-03-13",
+   "base_at_msb91": 1.25
+  },
+  {
+   "meeting_date": "2020-04-09",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 0.75,
+   "rate_after": 0.75,
+   "msb91": 0.77,
+   "msb91_period": "2020-04-07",
+   "base_at_msb91": 0.75
+  },
+  {
+   "meeting_date": "2020-05-28",
+   "label": "cut",
+   "change_bp": -25,
+   "rate_before": 0.75,
+   "rate_after": 0.5,
+   "msb91": 0.661,
+   "msb91_period": "2020-05-26",
+   "base_at_msb91": 0.75
+  },
+  {
+   "meeting_date": "2020-07-16",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 0.5,
+   "rate_after": 0.5,
+   "msb91": 0.609,
+   "msb91_period": "2020-07-14",
+   "base_at_msb91": 0.5
+  },
+  {
+   "meeting_date": "2020-08-27",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 0.5,
+   "rate_after": 0.5,
+   "msb91": 0.594,
+   "msb91_period": "2020-08-25",
+   "base_at_msb91": 0.5
+  },
+  {
+   "meeting_date": "2020-10-14",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 0.5,
+   "rate_after": 0.5,
+   "msb91": 0.635,
+   "msb91_period": "2020-10-12",
+   "base_at_msb91": 0.5
+  },
+  {
+   "meeting_date": "2020-11-26",
+   "label": "hold",
+   "change_bp": 0,
+   "rate_before": 0.5,
+   "rate_after": 0.5,
+   "msb91": 0.645,
+   "msb91_period": "2020-11-24",
+   "base_at_msb91": 0.5
+  }
+ ],
+ "skipped": [],
+ "off_meeting_changes": []
+}

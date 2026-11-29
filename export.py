@@ -27,16 +27,16 @@ STALE_DAYS = 3
 
 
 def _real(db_path: str | Path, today: str) -> Optional[dict[str, Any]]:
-    """실데이터 묶음 + 저장된 진단 + 자기개선 요약(API 의 real 과 같은 키). 만들 수 없으면 None."""
-    from . import diagnosis, learning, realviews
+    """실데이터 묶음 + 저장된 진단 + 자기개선 요약 + 정책 발표(API 의 real 과 같은 키, 같은 함수). 만들 수 없으면 None.
+    진단은 API 와 같이 저장된 예측과 같은 확률을 인용한 것만 싣는다(diagnosis.latest_view)."""
+    from . import api, diagnosis
     try:
-        dates = [m["meeting_date"] for m in meetings.DocStore(db_path).meetings(end=today)]
-        real = realviews.build(ObservationStore(db_path), today, dates, configs=learning.active_configs(db_path))
+        real = api.build_real(db_path, today)
         try:
-            learn = learning.build_learning(db_path, today)
-        except Exception:               # 요약을 못 만들어도 나머지 묶음은 그대로 쓴다
-            learn = None
-        return {**real, "diagnosis": diagnosis.DiagnosisStore(db_path).latest(today), "learning": learn}
+            diag = diagnosis.latest_view(db_path, today)
+        except sqlite3.Error:
+            diag = None
+        return {**real, "diagnosis": diag, "learning": api.learning_view(db_path, today), "policy": api.policy_view(db_path, today)}
     except (sqlite3.Error, ValueError, KeyError):
         return None
 
