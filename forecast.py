@@ -109,9 +109,20 @@ def project_scenarios(probs: Mapping[str, float], crisis: float) -> dict[str, fl
 PARAMS_PATH = Path(__file__).with_name("params") / "bok_ord_logit.json"
 
 
-def current_params(path: Optional[Path] = None) -> dict:
+def current_params(path: Optional[Path] = None, db_path: Optional[str | Path] = None) -> dict:
     """운영에 쓸 계수. 백테스트가 적합한 파일(macro/params/bok_ord_logit.json)이 있고 값이 유효하면 그것을,
-    없거나 깨졌으면 사전값(v0, 미보정)을 돌려준다. 반환: theta_cut, theta_hold, beta, temperature, model_version."""
+    없거나 깨졌으면 사전값(v0, 미보정)을 돌려준다. 반환: theta_cut, theta_hold, beta, temperature, model_version.
+
+    db_path 를 주고 path 를 주지 않으면 자기개선 루프가 등록한 운영 버전(learning.active_params)을 먼저 본다.
+    등록된 버전이 없거나 읽지 못하면 위 순서(파일 → 사전값)로 돌아간다. path 를 준 호출은 그 파일만 읽는다."""
+    if path is None and db_path is not None:
+        try:
+            from . import learning          # learning 이 이 모듈을 불러오므로 함수 안에서 가져온다(순환 방지)
+            active = learning.active_params(db_path)
+        except Exception:                   # 표가 깨졌거나 읽지 못해도 예측은 파일 계수로 계속한다
+            active = None
+        if active:
+            return active
     prior = {**PRIOR_PARAMS, "model_version": MODEL_VERSION}
     try:
         data = json.loads((path or PARAMS_PATH).read_text(encoding="utf-8"))

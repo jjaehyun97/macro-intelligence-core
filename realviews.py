@@ -1,4 +1,5 @@
 """수집한 실제 지표로 만드는 화면 묶음: 세계 현황, 자산시장, 가계, 경기 스트레스.
+build 는 여기에 직업군·산업별 금리 노출(sectors)과 기준선·전파 경로·시나리오(baselines)를 한 묶음으로 합친다.
 
 여기서 내놓는 수치는 모두 ObservationStore 의 관측값이거나 그 값으로 한 단순 계산(전년 대비, 표준점수,
 기간 수익률, 과거 결정 뒤 중앙값)이다. 전망·해석 문장은 만들지 않는다. 지표가 없으면 그 항목을 뺀다.
@@ -6,10 +7,12 @@
 """
 from __future__ import annotations
 
+import logging
 import statistics
 from datetime import date, timedelta
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
+from . import sectors
 from .collect import period_end
 
 SOURCE_NAMES = {"ecos": "한국은행 ECOS", "fred": "FRED(세인트루이스 연준)", "bis": "BIS", "ecb": "ECB", "oecd": "OECD",
@@ -237,7 +240,7 @@ def after_decisions(obs: Any, as_of: str, meeting_dates: Sequence[str]) -> Optio
                 "min": round(min(xs), 2), "max": round(max(xs), 2)}
         if any(stats.values()):
             out_assets.append({"id": ind, "name": modes[ind][1], "mode": modes[ind][3], "byDecision": stats,
-                               "from": rows[0][1][:7]})
+                               "from": rows[0][1][:7], "source": rows[-1][4]})
     if not out_assets:
         return None
     return {"days": EVENT_DAYS, "minN": EVENT_MIN_N, "assets": out_assets,
@@ -374,7 +377,29 @@ def stress(obs: Any, as_of: str) -> Optional[dict[str, Any]]:
             "note": "표준점수(z)는 각 지표의 최근 값이 지난 기간 평균에서 얼마나 벗어났는지입니다(일간 120일, 월·분기 120개 시점 이내)."}
 
 
-def build(obs: Any, as_of: str, meeting_dates: Sequence[str] = ()) -> dict[str, Any]:
-    """화면 묶음의 `real` 키. 만들 수 없는 부분은 None."""
+def _part(name: str, make: Callable[[], Any]) -> Any:
+    """나중에 더한 묶음 하나. 만들다 실패하면 그 키만 None 이 되고 나머지 묶음은 그대로 나간다.
+    사유는 예외 종류만 로그에 남긴다(값·경로는 남기지 않는다)."""
+    try:
+        return make()
+    except Exception as e:
+        logging.getLogger(__name__).warning("화면 묶음 %s 실패(%s)", name, type(e).__name__)
+        return None
+
+
+def build(obs: Any, as_of: str, meeting_dates: Sequence[str] = (),
+          configs: Optional[Mapping[str, Mapping[str, Any]]] = None,
+          selections: Optional[Mapping[str, Mapping[str, Any]]] = None) -> dict[str, Any]:
+    """화면 묶음의 `real` 키. 만들 수 없는 부분은 None.
+
+    world·markets·household·stress 는 이 모듈이, sectors(직업군·산업별 금리 노출)는 sectors 가,
+    targets(통계적 기준선)·transmission(금리 전파 경로)·scenarios(시나리오 가정 경로와 과거 자산 움직임)는 baselines 가 만든다.
+    configs 는 기준선 설정 {대상 id: 설정}(learning.active_configs). 없으면 기본 설정이다.
+    selections 는 점수로 고른 설정의 선택 정보 {대상 id: {selectedOn, status}}(learning.active_selections)다."""
+    from . import baselines          # baselines 가 이 모듈을 불러오므로 함수 안에서 가져온다(순환 방지)
     return {"world": world(obs, as_of), "markets": markets(obs, as_of, meeting_dates),
-            "household": household(obs, as_of), "stress": stress(obs, as_of)}
+            "household": household(obs, as_of), "stress": stress(obs, as_of),
+            "sectors": _part("sectors", lambda: sectors.build(obs, as_of)),
+            "targets": _part("targets", lambda: baselines.build_targets(obs, as_of, configs, selections)),
+            "transmission": _part("transmission", lambda: baselines.build_transmission(obs, as_of, meeting_dates)),
+            "scenarios": _part("scenarios", lambda: baselines.build_scenarios(obs, as_of, meeting_dates))}

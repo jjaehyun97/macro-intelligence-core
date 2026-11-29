@@ -152,3 +152,15 @@ def test_parallel_workers_give_same_signals_in_same_order(db):
     assert len(threads) > 1                                                                 # 실제로 여러 스레드에서 불렸다
     rules_only = pipeline.build_record(ObservationStore(db), meetings.DocStore(db), as_of=AS_OF, now=NOW, params=PRIOR, workers=6)
     assert rules_only["signal_source"] == "rules"                                           # LLM 없으면 workers 는 무시
+
+
+def test_run_uses_version_registered_by_learning_loop(db):
+    from macro import forecast, learning
+    first = pipeline.run(db, now=NOW)["record"]
+    assert first["model_version"] == forecast.current_params()["model_version"]  # 등록된 버전이 없으면 파일 계수
+    new = {"theta_cut": -1.25, "theta_hold": 2.75, "beta": 5.5, "temperature": 1.1}
+    learning.LearningStore(db).add_version(learning.BOK_KEY, "ord_logit@learn-test", "promoted", new, AS_OF, "테스트 승격")
+    rec = pipeline.run(db, now=NOW + timedelta(days=1))["record"]
+    assert rec["model_version"] == "ord_logit@learn-test" and {k: rec["model_params"][k] for k in new} == new
+    assert freeze.verify(rec) and rec["probs"] != first["probs"]
+    assert pipeline.latest_records(db, limit=5)[-1]["payload_hash"] == first["payload_hash"]      # 이미 저장된 예측은 그대로다

@@ -3,6 +3,7 @@
     python -m macro.collect --start 2021-01-01          # 과거 백필
     python -m macro.collect                              # 최근 구간만 갱신(일일 실행)
     python -m macro.collect --check                      # 지표별로 한 번씩 조회만 해 본다(저장 안 함)
+    python -m macro.collect --cycle D --days 7           # 일(D) 주기 지표만, 최근 7일 구간으로(매시 수집용)
 
 vintage 규칙
 - 일일 실행: 처음 본 값의 vintage 는 오늘이다.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import sqlite3
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -22,7 +24,7 @@ from typing import Any, Callable, Iterator, Optional
 
 import requests
 
-from . import catalog, extsources, ingest, integrations
+from . import catalog, extsources, ingest, integrations, sectorsources
 from .catalog import Indicator
 from .store import ObservationStore
 
@@ -88,9 +90,13 @@ def fetch_ecos(ind: Indicator, start: date, end: date, *, rows_fn: Callable[...,
 
 
 def fetch_fred(ind: Indicator, start: date, end: date, *, rows_fn: Callable[..., list] = ingest.fred_rows) -> list[dict]:
+    # FRED 는 시작일이 그 계열의 마지막 관측일보다 뒤면 구간을 무시하고 전체 이력을 돌려준다(주간 발표 계열에서 실제로 일어난다).
+    # 요청한 구간 밖의 행은 버린다. 그러지 않으면 과거 값 전체가 오늘 날짜 vintage 로 쌓인다.
+    width = 10 if ind.cycle == "D" else 7
+    lo, hi = start.isoformat()[:width], end.isoformat()
     out = []
     for r in rows_fn(ind.code, start.isoformat()):
-        if r["time"] > end.isoformat():
+        if r["time"] > hi or r["time"][:width] < lo:
             continue
         out.append({"period": r["time"] if ind.cycle == "D" else r["time"][:7], "value": r["value"],
                     "source_url": f"{ingest.FRED_CSV}?id={ind.code}"})
@@ -123,8 +129,9 @@ def fetch_coinbase(ind: Indicator, start: date, end: date, *, http: Callable[...
     return sorted((r for r in rows if start.isoformat() <= r["period"] <= end.isoformat()), key=lambda r: r["period"])
 
 
-FETCHERS: dict[str, Fetch] = {"ecos": fetch_ecos, "fred": fetch_fred, "upbit": fetch_upbit, "coinbase": fetch_coinbase,
-                              **extsources.FETCHERS}
+# ECOS 는 일·월·분기를 fetch_ecos 가, 연간(가계금융복지조사 등)을 sectorsources.fetch_ecos_annual 이 받는다.
+FETCHERS: dict[str, Fetch] = {"ecos": sectorsources.with_annual(fetch_ecos), "fred": fetch_fred, "upbit": fetch_upbit,
+                              "coinbase": fetch_coinbase, **extsources.FETCHERS}
 
 
 def vintage_for(ind: Indicator, period: str, today: date, *, backfill: bool) -> tuple[str, bool]:
@@ -156,8 +163,11 @@ def collect_one(store: ObservationStore, ind: Indicator, start: date, today: dat
                                 "unit": ind.unit, "release_date": vintage, "retrieved_at": stamp,
                                 "source": ind.source + (":revised_fallback" if fallback else ""),
                                 "source_url": r.get("source_url")})
-        except ValueError:
-            continue  # 이미 더 새로운 vintage 가 있는 period 를 백필이 다시 만난 경우
+        except (ValueError, sqlite3.IntegrityError):
+            continue  # 이미 더 새로운 vintage 가 있는 period 를 백필이 다시 만났거나, 동시에 도는 다른 수집이 같은 값을 방금 넣었다
+        except sqlite3.OperationalError as e:      # 저장소가 잠겼다(동시 쓰기). 이 지표만 실패로 남기고 다음 실행에서 다시 받는다
+            return {"id": ind.id, "ok": False, "added": added, "rows": len(rows), "last": None,
+                    "error": f"저장 실패({type(e).__name__})"}
     return {"id": ind.id, "ok": True, "added": added, "rows": len(rows),
             "last": rows[-1]["period"] if rows else None, "error": None if rows else "데이터 없음"}
 
@@ -171,12 +181,15 @@ def trigger_airbyte(connection_id: Optional[str]) -> dict[str, Any]:
 
 
 def run(store: ObservationStore, *, start: Optional[date], today: date, only: Optional[set[str]] = None,
-        fetchers: Optional[dict[str, Fetch]] = None, log: Callable[[str], None] = lambda s: None) -> list[dict[str, Any]]:
+        fetchers: Optional[dict[str, Fetch]] = None, log: Callable[[str], None] = lambda s: None,
+        cycles: Optional[set[str]] = None, recent_days: Optional[int] = None) -> list[dict[str, Any]]:
+    """cycles 를 주면 그 주기(D·M·Q·A)의 지표만 수집한다. recent_days 는 start 가 없을 때 다시 보는 구간(일)을
+    주기별 기본값(RECENT) 대신 쓴다. 자주 도는 수집이 요청 수를 줄이려고 쓴다."""
     out = []
     for ind in catalog.active():
-        if only and ind.id not in only:
+        if (only and ind.id not in only) or (cycles and ind.cycle not in cycles):
             continue
-        begin = start or today - timedelta(days=RECENT[ind.cycle])
+        begin = start or today - timedelta(days=recent_days or RECENT[ind.cycle])
         res = collect_one(store, ind, begin, today, backfill=start is not None, fetchers=fetchers)
         log(f"{'ok  ' if res['ok'] else 'FAIL'} {ind.id:22} rows={res['rows']:<5} added={res['added']:<5} "
             f"last={res['last']} {res['error'] or ''}")
@@ -212,10 +225,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--start", type=date.fromisoformat, default=None, help="백필 시작일(없으면 최근 구간만)")
     ap.add_argument("--only", default=None, help="쉼표로 구분한 지표 ID")
     ap.add_argument("--check", action="store_true", help="조회만 하고 저장하지 않는다")
+    ap.add_argument("--cycle", default=None, help="쉼표로 구분한 주기(D,M,Q,A). 주면 그 주기의 지표만 수집한다")
+    ap.add_argument("--days", type=int, default=None, help="--start 없이 돌 때 다시 보는 구간(일). 없으면 주기별 기본값")
     ap.add_argument("--db", default=str(DB_PATH))
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    cycles = {c.strip().upper() for c in args.cycle.split(",")} if args.cycle else None
+    if cycles and not cycles <= set(RECENT):
+        ap.error(f"--cycle 은 {','.join(RECENT)} 중에서 고른다")
+    if args.days is not None and args.days < 1:
+        ap.error("--days 는 1 이상이다")
     try:
         from dotenv import load_dotenv
         load_dotenv()
@@ -226,9 +246,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.check:
         res = check(today, log=emit)
     else:
-        emit(f"airbyte: {trigger_airbyte(os.getenv('AIRBYTE_CONNECTION_ID'))}")
+        if not cycles:          # 주기를 고른 가벼운 수집은 Airbyte 동기화(크레딧 사용)를 깨우지 않는다
+            emit(f"airbyte: {trigger_airbyte(os.getenv('AIRBYTE_CONNECTION_ID'))}")
         res = run(ObservationStore(args.db), start=args.start, today=today,
-                  only=set(args.only.split(",")) if args.only else None, log=emit)
+                  only=set(args.only.split(",")) if args.only else None, log=emit, cycles=cycles, recent_days=args.days)
     bad = [r["id"] for r in res if not r["ok"]]
     emit(f"완료: {len(res) - len(bad)}/{len(res)} 성공" + (f", 실패 {bad}" if bad else ""))
     return 0

@@ -141,7 +141,8 @@ def test_dashboard_carries_real_bundle_and_stored_diagnosis(tmp_path):
     api.pipeline.run(db, now=NOW)
     client = TestClient(api.create_app(db_path=db, today=lambda: TODAY, backtest_path=tmp_path / "none.json"))
     real = client.get("/v1/dashboard/KR").json()["real"]
-    assert set(real) == {"world", "markets", "household", "stress", "diagnosis"} and real["diagnosis"] is None
+    assert set(real) == {"world", "markets", "household", "stress", "sectors", "targets", "transmission", "scenarios",
+                         "diagnosis", "learning"} and real["diagnosis"] is None and real["learning"] is None
     assert real["world"]["countries"][0]["code"] == "KR" and real["world"]["countries"][0]["policyRate"]["value"] > 0
 
     rec = api.pipeline.latest_records(db, limit=1)[0]

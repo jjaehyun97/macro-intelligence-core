@@ -63,6 +63,7 @@ indicators:
   - {id: BTC_USD, name: 비트코인(달러), source: coinbase, code: BTC-USD, cycle: D, unit: 달러, agent: market, lag_days: 0}
   # ── 대외
   - {id: FED_UPPER, name: 미 연준 정책금리 상단, source: fred, code: DFEDTARU, cycle: D, unit: "%", agent: global, lag_days: 0}
+  - {id: FED_LOWER, name: 미 연준 정책금리 하단, source: fred, code: DFEDTARL, cycle: D, unit: "%", agent: global, lag_days: 0}
   - {id: UST2Y, name: 미 국채 2년, source: fred, code: DGS2, cycle: D, unit: "%", agent: global, lag_days: 1}
   - {id: UST10Y, name: 미 국채 10년, source: fred, code: DGS10, cycle: D, unit: "%", agent: global, lag_days: 1}
   - {id: US_TIPS10Y, name: 미 10년 실질금리(TIPS), source: fred, code: DFII10, cycle: D, unit: "%", agent: global, lag_days: 1}
@@ -132,3 +133,116 @@ indicators:
   - {id: VN_CPI_YOY_WB, name: 베트남 연간 물가상승률(World Bank), source: worldbank, code: "VN/FP.CPI.TOTL.ZG", cycle: A, unit: "%", agent: global, lag_days: 120}
   - {id: VN_USD_FX_WB, name: 베트남 연평균 대미 환율(World Bank), source: worldbank, code: "VN/PA.NUS.FCRF", cycle: A, unit: "현지통화/달러", agent: global, lag_days: 120}
   - {id: VN_UNEMP_WB, name: 베트남 연간 실업률(World Bank), source: worldbank, code: "VN/SL.UEM.TOTL.ZS", cycle: A, unit: "%", agent: global, lag_days: 120}
+  # ── 산업·직업군별 금리 노출(macro/sectors.py 가 읽는다). 조사 근거와 대응표는 docs/macro/sectors.md
+  # 예금취급기관 산업별대출금(분기 말 잔액)
+  - {id: KR_INDLOAN_ALL, name: 산업별대출금 전산업(예금취급기관), source: ecos, code: 131Y016/BDDE1, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_INDLOAN_C, name: 산업별대출금 제조업(예금취급기관), source: ecos, code: 131Y016/BDDE13, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_INDLOAN_F, name: 산업별대출금 건설업(예금취급기관), source: ecos, code: 131Y016/BDDE16, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_INDLOAN_H, name: 산업별대출금 운수 및 창고업(예금취급기관), source: ecos, code: 131Y016/BDDE18, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_INDLOAN_J, name: 산업별대출금 정보통신업(예금취급기관), source: ecos, code: 131Y016/BDDE1I, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_INDLOAN_L, name: 산업별대출금 부동산업(예금취급기관), source: ecos, code: 131Y016/BDDE1C, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_INDLOAN_M, name: 산업별대출금 전문·과학·기술 서비스업(예금취급기관), source: ecos, code: 131Y016/BDDE1D, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  # 예금은행 개인사업자 대출(분기 말 잔액, 2021년~)
+  - {id: KR_SOLELOAN_ALL, name: 개인사업자 대출 전산업(예금은행), source: ecos, code: 131Y018/1100000/E40, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_SOLELOAN_G, name: 개인사업자 대출 도매 및 소매업(예금은행), source: ecos, code: 131Y018/1107000/E40, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  - {id: KR_SOLELOAN_I, name: 개인사업자 대출 숙박 및 음식점업(예금은행), source: ecos, code: 131Y018/1109000/E40, cycle: Q, unit: 십억원, agent: financial, lag_days: 68}
+  # 산업별·종사상지위별 취업자(경제활동인구조사, 원계열)
+  - {id: KR_EMP_C, name: 취업자 제조업, source: ecos, code: 901Y027/I61BAABB/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_F, name: 취업자 건설업, source: ecos, code: 901Y027/I61BAABE/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_G, name: 취업자 도매 및 소매업, source: ecos, code: 901Y027/I61BAAEA/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_H, name: 취업자 운수 및 창고업, source: ecos, code: 901Y027/I61BAAEB/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_I, name: 취업자 숙박 및 음식점업, source: ecos, code: 901Y027/I61BAAEC/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_J, name: 취업자 정보통신업, source: ecos, code: 901Y027/I61BAAED/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_K, name: 취업자 금융 및 보험업, source: ecos, code: 901Y027/I61BAAEE/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_L, name: 취업자 부동산업, source: ecos, code: 901Y027/I61BAAEF/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_M, name: 취업자 전문·과학·기술 서비스업, source: ecos, code: 901Y027/I61BAAEG/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_O, name: 취업자 공공행정·국방·사회보장 행정, source: ecos, code: 901Y027/I61BAAEI/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_P, name: 취업자 교육 서비스업, source: ecos, code: 901Y027/I61BAAEJ/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_SELF, name: 취업자 자영업자, source: ecos, code: 901Y027/I61BACAA/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_SELF_SOLO, name: 취업자 고용원 없는 자영업자, source: ecos, code: 901Y027/I61BACAAB/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_REGULAR, name: 취업자 상용근로자, source: ecos, code: 901Y027/I61BACBA/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_TEMP, name: 취업자 임시근로자, source: ecos, code: 901Y027/I61BACBC/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  - {id: KR_EMP_DAILY, name: 취업자 일용근로자, source: ecos, code: 901Y027/I61BACBB/I28A, cycle: M, unit: 천명, agent: labor, lag_days: 14}
+  # 기업경영분석(분기, 외부감사 대상 법인기업, 규모 종합)
+  - {id: KR_FIN_ICR_ALL, name: 이자보상비율 전산업, source: ecos, code: 502Y002/1000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_ALL, name: 매출액영업이익률 전산업, source: ecos, code: 502Y002/1000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_ALL, name: 금융비용대매출액 전산업, source: ecos, code: 502Y002/1000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_ALL, name: 부채비율 전산업, source: ecos, code: 502Y003/1000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_ALL, name: 차입금의존도 전산업, source: ecos, code: 502Y003/1000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_ALL, name: 차입금대매출액 전산업, source: ecos, code: 502Y003/1000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_C, name: 이자보상비율 제조업, source: ecos, code: 502Y002/2000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_C, name: 매출액영업이익률 제조업, source: ecos, code: 502Y002/2000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_C, name: 금융비용대매출액 제조업, source: ecos, code: 502Y002/2000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_C, name: 부채비율 제조업, source: ecos, code: 502Y003/2000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_C, name: 차입금의존도 제조업, source: ecos, code: 502Y003/2000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_C, name: 차입금대매출액 제조업, source: ecos, code: 502Y003/2000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_F, name: 이자보상비율 건설업, source: ecos, code: 502Y002/5000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_F, name: 매출액영업이익률 건설업, source: ecos, code: 502Y002/5000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_F, name: 금융비용대매출액 건설업, source: ecos, code: 502Y002/5000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_F, name: 부채비율 건설업, source: ecos, code: 502Y003/5000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_F, name: 차입금의존도 건설업, source: ecos, code: 502Y003/5000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_F, name: 차입금대매출액 건설업, source: ecos, code: 502Y003/5000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_G, name: 이자보상비율 도매 및 소매업, source: ecos, code: 502Y002/7000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_G, name: 매출액영업이익률 도매 및 소매업, source: ecos, code: 502Y002/7000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_G, name: 금융비용대매출액 도매 및 소매업, source: ecos, code: 502Y002/7000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_G, name: 부채비율 도매 및 소매업, source: ecos, code: 502Y003/7000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_G, name: 차입금의존도 도매 및 소매업, source: ecos, code: 502Y003/7000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_G, name: 차입금대매출액 도매 및 소매업, source: ecos, code: 502Y003/7000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_H, name: 이자보상비율 운수 및 창고업, source: ecos, code: 502Y002/8000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_H, name: 매출액영업이익률 운수 및 창고업, source: ecos, code: 502Y002/8000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_H, name: 금융비용대매출액 운수 및 창고업, source: ecos, code: 502Y002/8000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_H, name: 부채비율 운수 및 창고업, source: ecos, code: 502Y003/8000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_H, name: 차입금의존도 운수 및 창고업, source: ecos, code: 502Y003/8000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_H, name: 차입금대매출액 운수 및 창고업, source: ecos, code: 502Y003/8000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_I, name: 이자보상비율 숙박 및 음식점업, source: ecos, code: 502Y002/9000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_I, name: 매출액영업이익률 숙박 및 음식점업, source: ecos, code: 502Y002/9000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_I, name: 금융비용대매출액 숙박 및 음식점업, source: ecos, code: 502Y002/9000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_I, name: 부채비율 숙박 및 음식점업, source: ecos, code: 502Y003/9000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_I, name: 차입금의존도 숙박 및 음식점업, source: ecos, code: 502Y003/9000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_I, name: 차입금대매출액 숙박 및 음식점업, source: ecos, code: 502Y003/9000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_J, name: 이자보상비율 정보통신업, source: ecos, code: 502Y002/10000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_J, name: 매출액영업이익률 정보통신업, source: ecos, code: 502Y002/10000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_J, name: 금융비용대매출액 정보통신업, source: ecos, code: 502Y002/10000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_J, name: 부채비율 정보통신업, source: ecos, code: 502Y003/10000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_J, name: 차입금의존도 정보통신업, source: ecos, code: 502Y003/10000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_J, name: 차입금대매출액 정보통신업, source: ecos, code: 502Y003/10000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_ICR_MN, name: 이자보상비율 전문·과학기술·사업지원 서비스업, source: ecos, code: 502Y002/11000/A/6000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_OPM_MN, name: 매출액영업이익률 전문·과학기술·사업지원 서비스업, source: ecos, code: 502Y002/11000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_INTSALES_MN, name: 금융비용대매출액 전문·과학기술·사업지원 서비스업, source: ecos, code: 502Y002/11000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_DEBT_MN, name: 부채비율 전문·과학기술·사업지원 서비스업, source: ecos, code: 502Y003/11000/A/2000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWDEP_MN, name: 차입금의존도 전문·과학기술·사업지원 서비스업, source: ecos, code: 502Y003/11000/A/3000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  - {id: KR_FIN_BORROWSALES_MN, name: 차입금대매출액 전문·과학기술·사업지원 서비스업, source: ecos, code: 502Y003/11000/A/4000, cycle: Q, unit: "%", agent: financial, lag_days: 80}
+  # 가계금융복지조사(연간, 가구주 종사상지위별 전가구 평균)
+  - {id: KR_HFS_DEBT_ALL, name: 금융부채 전체 가구, source: ecos, code: 903Y209/T01/A0100/B2800/C0601, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_INCOME_ALL, name: 경상소득(전년도) 전체 가구, source: ecos, code: 903Y209/T01/A0100/B2800/C04, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_REPAY_ALL, name: 원리금상환액(전년도) 전체 가구, source: ecos, code: 903Y209/T01/A0100/B2800/C07, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEPOSIT_ALL, name: 수시·적립·예치식 저축 전체 가구, source: ecos, code: 903Y209/T01/A0100/B2800/C0501010101, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEBT_REGULAR, name: 금융부채 상용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2801/C0601, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_INCOME_REGULAR, name: 경상소득(전년도) 상용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2801/C04, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_REPAY_REGULAR, name: 원리금상환액(전년도) 상용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2801/C07, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEPOSIT_REGULAR, name: 수시·적립·예치식 저축 상용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2801/C0501010101, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEBT_TEMP, name: 금융부채 임시·일용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2802/C0601, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_INCOME_TEMP, name: 경상소득(전년도) 임시·일용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2802/C04, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_REPAY_TEMP, name: 원리금상환액(전년도) 임시·일용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2802/C07, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEPOSIT_TEMP, name: 수시·적립·예치식 저축 임시·일용근로자 가구, source: ecos, code: 903Y209/T01/A0100/B2802/C0501010101, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEBT_SELF, name: 금융부채 자영업자 가구, source: ecos, code: 903Y209/T01/A0100/B2803/C0601, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_INCOME_SELF, name: 경상소득(전년도) 자영업자 가구, source: ecos, code: 903Y209/T01/A0100/B2803/C04, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_REPAY_SELF, name: 원리금상환액(전년도) 자영업자 가구, source: ecos, code: 903Y209/T01/A0100/B2803/C07, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEPOSIT_SELF, name: 수시·적립·예치식 저축 자영업자 가구, source: ecos, code: 903Y209/T01/A0100/B2803/C0501010101, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEBT_NOJOB, name: 금융부채 기타(무직 등) 가구, source: ecos, code: 903Y209/T01/A0100/B2804/C0601, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_INCOME_NOJOB, name: 경상소득(전년도) 기타(무직 등) 가구, source: ecos, code: 903Y209/T01/A0100/B2804/C04, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_REPAY_NOJOB, name: 원리금상환액(전년도) 기타(무직 등) 가구, source: ecos, code: 903Y209/T01/A0100/B2804/C07, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  - {id: KR_HFS_DEPOSIT_NOJOB, name: 수시·적립·예치식 저축 기타(무직 등) 가구, source: ecos, code: 903Y209/T01/A0100/B2804/C0501010101, cycle: A, unit: 만원, agent: household, lag_days: -24}
+  # 예금은행 금리·연체율
+  - {id: KR_LOAN_RATE_CORP, name: 기업대출 금리(신규취급액), source: ecos, code: 121Y006/BECBLA02, cycle: M, unit: "%", agent: financial, lag_days: 30}
+  - {id: KR_LOAN_RATE_SME, name: 중소기업대출 금리(신규취급액), source: ecos, code: 121Y006/BECBLA0202, cycle: M, unit: "%", agent: financial, lag_days: 30}
+  - {id: KR_LOAN_RATE_CREDIT, name: 일반신용대출 금리(신규취급액), source: ecos, code: 121Y006/BECBLA03051, cycle: M, unit: "%", agent: household, lag_days: 30}
+  - {id: KR_DEPOSIT_RATE, name: 저축성수신 금리(신규취급액), source: ecos, code: 121Y002/BEABAA2, cycle: M, unit: "%", agent: household, lag_days: 30}
+  - {id: KR_LOAN_RATE_STOCK, name: 총대출 금리(잔액 기준), source: ecos, code: 121Y015/BECBLB01, cycle: M, unit: "%", agent: financial, lag_days: 30}
+  - {id: KR_DEPOSIT_RATE_STOCK, name: 총수신 금리(잔액 기준), source: ecos, code: 121Y013/BEABAB2, cycle: M, unit: "%", agent: financial, lag_days: 30}
+  - {id: KR_CORP_DELINQ, name: 은행 기업대출 연체율, source: ecos, code: 901Y054/MO3AA/AB, cycle: M, unit: "%", agent: financial, lag_days: 60}
+  # 업황 참고(건설·증권)
+  - {id: KR_UNSOLD_HOUSING, name: 미분양 주택(전국), source: ecos, code: 901Y074/I410A, cycle: M, unit: 호, agent: financial, lag_days: 31}
+  - {id: KR_CONSTRUCTION_DONE, name: 건설기성액(경상), source: ecos, code: 901Y104/I48A/I37A, cycle: M, unit: 백만원, agent: growth, lag_days: 31}
+  - {id: KR_KOSPI_TURNOVER, name: KOSPI 일평균 거래대금, source: ecos, code: 901Y014/1060200, cycle: M, unit: 천원, agent: market, lag_days: 5}
+  - {id: KR_KOSDAQ_TURNOVER, name: KOSDAQ 일평균 거래대금, source: ecos, code: 901Y014/2080000, cycle: M, unit: 천원, agent: market, lag_days: 5}

@@ -174,3 +174,83 @@ def test_trigger_airbyte_is_non_blocking(monkeypatch):
     monkeypatch.setattr(c.integrations, "load_client", loader)
     out = c.trigger_airbyte("conn-1")
     assert out == {"tool": "airbyte", "ok": False, "error": "ConnectionError"}
+
+
+# ── 가벼운 수집(주기 고르기)과 연간 ECOS 연결
+def test_run_cycle_filter_and_recent_days(store):
+    from datetime import timedelta
+    from macro import catalog
+    seen = {}
+    fetch = {k: (lambda ind, s, e: seen.setdefault(ind.id, (ind.cycle, s)) and []) for k in c.FETCHERS}
+    res = c.run(store, start=None, today=TODAY, fetchers=fetch, cycles={"D"}, recent_days=7)
+    daily_ids = [i.id for i in catalog.active() if i.cycle == "D"]
+    assert [r["id"] for r in res] == daily_ids and len(daily_ids) >= 30 and "FED_LOWER" in daily_ids
+    assert {v for v in seen.values()} == {("D", TODAY - timedelta(days=7))}
+    seen.clear()
+    c.run(store, start=None, today=TODAY, fetchers=fetch, only={"KR_CPI", "KR_BASE_RATE"})
+    assert seen == {"KR_CPI": ("M", TODAY - timedelta(days=c.RECENT["M"])), "KR_BASE_RATE": ("D", TODAY - timedelta(days=c.RECENT["D"]))}
+    assert c.run(store, start=None, today=TODAY, fetchers=fetch, cycles={"D"}, only={"KR_CPI"}) == []
+
+
+def test_ecos_fetcher_routes_annual_series(monkeypatch):
+    annual = Indicator("KR_HFS_DEBT_ALL", "가구당 금융부채", "ecos", "903Y209/A/B", "A", "만원", "household", lag_days=350)
+    monkeypatch.setattr(c.sectorsources, "fetch_ecos_annual", lambda ind, s, e: [{"period": "2025", "value": 1.0}])
+    assert c.FETCHERS["ecos"](annual, TODAY, TODAY) == [{"period": "2025", "value": 1.0}]
+    rows = c.FETCHERS["ecos"](CPI, date(2026, 1, 1), TODAY, key_fn=lambda: "k",
+                              rows_fn=lambda stat, cycle, a, b, item: [{"time": "202610", "value": 2.0, "item": "x"}])
+    assert [(r["period"], r["value"]) for r in rows] == [("2026-10", 2.0)]        # 월간은 원래 수집기로 넘어간다
+
+
+def test_main_cycle_option_skips_airbyte_and_validates(monkeypatch, tmp_path, capsys):
+    import dotenv
+    calls, airbyte = [], []
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+    monkeypatch.setattr(c, "run", lambda store, **kw: calls.append(kw) or [{"id": "X", "ok": True}])
+    monkeypatch.setattr(c, "trigger_airbyte", lambda cid: airbyte.append(cid) or {"tool": "airbyte", "ok": False})
+    assert c.main(["--cycle", "d", "--days", "7", "--db", str(tmp_path / "m.sqlite3")]) == 0
+    assert calls[-1]["cycles"] == {"D"} and calls[-1]["recent_days"] == 7 and calls[-1]["start"] is None and airbyte == []
+    assert c.main(["--db", str(tmp_path / "m.sqlite3")]) == 0
+    assert calls[-1]["cycles"] is None and calls[-1]["recent_days"] is None and len(airbyte) == 1
+    for bad in (["--cycle", "X"], ["--days", "0"]):
+        with pytest.raises(SystemExit):
+            c.main(bad + ["--db", str(tmp_path / "m.sqlite3")])
+    assert len(calls) == 2
+    capsys.readouterr()
+
+
+def test_collect_one_survives_concurrent_writers():
+    import sqlite3
+    rows = [{"period": "2026-11-23", "value": 3.0}, {"period": "2026-11-24", "value": 3.0}]
+
+    class Racing:                                  # 다른 수집이 같은 행을 먼저 넣었다: 그 행만 건너뛴다
+        def __init__(self):
+            self.n = 0
+
+        def add(self, obs):
+            self.n += 1
+            if self.n == 1:
+                raise sqlite3.IntegrityError("UNIQUE constraint failed")
+            return True
+
+    res = c.collect_one(Racing(), BASE, TODAY, TODAY, backfill=False, fetchers={"ecos": lambda *a: rows})
+    assert res["ok"] and res["added"] == 1 and res["rows"] == 2
+
+    class Locked:                                  # 저장소가 잠겼다: 이 지표만 실패로 남고 예외는 올라가지 않는다
+        def add(self, obs):
+            raise sqlite3.OperationalError("database is locked")
+
+    res = c.collect_one(Locked(), BASE, TODAY, TODAY, backfill=False, fetchers={"ecos": lambda *a: rows})
+    assert res == {"id": "KR_BASE_RATE", "ok": False, "added": 0, "rows": 2, "last": None, "error": "저장 실패(OperationalError)"}
+
+
+def test_fetch_fred_drops_rows_before_start():
+    """시작일이 마지막 관측일보다 뒤면 FRED 가 전체 이력을 돌려준다. 구간 밖의 행은 저장하러 넘기지 않는다."""
+    fx = Indicator("USDJPY", "엔/달러", "fred", "DEXJPUS", "D", "엔", "global", lag_days=3)
+    history = [{"time": "1971-01-04", "value": 357.7}, {"time": "2026-11-13", "value": 150.1}, {"time": "2026-11-20", "value": 151.2}]
+    assert c.fetch_fred(fx, date(2026, 11, 22), TODAY, rows_fn=lambda sid, start: history) == []
+    out = c.fetch_fred(fx, date(2026, 11, 18), TODAY, rows_fn=lambda sid, start: history)
+    assert [(r["period"], r["value"]) for r in out] == [("2026-11-20", 151.2)]
+    cpi = Indicator("US_CPI", "CPI", "fred", "CPIAUCSL", "M", "지수", "global")
+    monthly = [{"time": "1947-01-01", "value": 21.5}, {"time": "2026-06-01", "value": 1.0}, {"time": "2026-07-01", "value": 2.0}]
+    out = c.fetch_fred(cpi, date(2026, 6, 28), TODAY, rows_fn=lambda sid, start: monthly)
+    assert [r["period"] for r in out] == ["2026-06", "2026-07"]                 # 월간은 시작일이 든 달부터 받는다

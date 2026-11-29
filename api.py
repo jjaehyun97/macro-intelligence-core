@@ -35,8 +35,8 @@ from pydantic import BaseModel, Field
 
 import sqlite3
 
-from . import (catalog, diagnosis, grounding, guard, integrations, meetings, newsfeed, pipeline, policyfeed, realviews,
-               report, sink, views)
+from . import (catalog, diagnosis, grounding, guard, integrations, learning, meetings, newsfeed, pipeline, policyfeed,
+               realviews, report, sink, toolsync, views)
 from .store import ObservationStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -242,8 +242,9 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
     real_cache: dict[str, Any] = {"key": None, "value": None}
 
     def real_bundle(rec: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """실제 지표 묶음 + 저장된 진단. 같은 날·같은 예측이면 다시 계산하지 않는다. 실패하면 None(화면은 예시로 남는다)."""
-        key = (today(), rec.get("forecast_id"), rec.get("created_at"))
+        """실제 지표 묶음 + 저장된 진단 + 자기개선 요약. 같은 날·같은 예측이고 그 사이 새 관측값도 운영 버전 변경(승격·롤백)도
+        없으면 다시 계산하지 않는다. 실패하면 None(화면은 예시로 남는다). 진단과 자기개선 요약은 매번 저장된 최신 것을 읽는다."""
+        key = (today(), rec.get("forecast_id"), rec.get("created_at"), observation_stamp(db), version_stamp(db))
         if real_cache["key"] != key:
             try:
                 real = build_real(db, today())
@@ -257,7 +258,7 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
             diag = diagnosis.DiagnosisStore(db).latest(today())
         except sqlite3.Error:
             diag = None
-        return {**real, "diagnosis": diag}
+        return {**real, "diagnosis": diag, "learning": learning_view(db, today())}
 
     def dashboard_of(rec: dict[str, Any]) -> dict[str, Any]:
         out = views.dashboard(rec, obs=obs(), week_ago=week_ago(rec), alerts=current_alerts(rec),
@@ -413,7 +414,8 @@ def create_app(*, db_path: Optional[str | Path] = None, backtest_path: Optional[
         out = runner()
         rec = out["record"]
         return {"forecast_id": rec["forecast_id"], "stored": out["stored"], "probs": rec["probs"],
-                "alerts": out["alerts"], "signal_source": rec["signal_source"]}
+                "alerts": out["alerts"], "signal_source": rec["signal_source"],
+                **({"after": out["after"]} if "after" in out else {})}       # 진단·학습 주기·도구 동기화 요약(일일 로그용)
 
     return app
 
@@ -423,9 +425,90 @@ DIAGNOSIS_TIMEOUT = 180.0      # 진단은 입력·출력이 길어 에이전트
 
 
 def build_real(db: str | Path, today: str) -> dict[str, Any]:
-    """수집 지표로 만든 실데이터 묶음(세계·자산시장·가계·스트레스)."""
+    """수집 지표로 만든 실데이터 묶음(세계·자산시장·가계·스트레스·직업군·기준선·전파 경로·시나리오).
+    기준선은 자기개선 루프가 등록한 운영 설정을 쓴다(없으면 기본 설정). 점수로 고른 설정이면 그 선택일도 함께 넘긴다."""
     dates = [m["meeting_date"] for m in meetings.DocStore(db).meetings(end=today)]
-    return realviews.build(ObservationStore(db), today, dates)
+    try:
+        configs, selections = learning.active_configs(db), learning.active_selections(db)
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
+        configs, selections = {}, {}
+    return realviews.build(ObservationStore(db), today, dates, configs=configs, selections=selections)
+
+
+def learning_view(db: str | Path, today: str) -> Optional[dict[str, Any]]:
+    """자기개선 루프 요약(real.learning). 주기 기록이 없거나 읽지 못하면 None(다른 묶음은 그대로 나간다)."""
+    try:
+        return learning.build_learning(db, today)
+    except Exception as e:
+        logging.getLogger(__name__).warning("자기개선 요약 실패(%s)", type(e).__name__)
+        return None
+
+
+def _last_row(db: str | Path, sql: str) -> Optional[int]:
+    """추가 전용 표의 마지막 행 번호. 파일이나 표가 없으면 None."""
+    if not Path(db).is_file():          # sqlite3.connect 는 없는 파일을 새로 만든다. 여기서는 만들지 않는다
+        return None
+    try:
+        conn = sqlite3.connect(db)
+        try:
+            return conn.execute(sql).fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def observation_stamp(db: str | Path) -> Optional[int]:
+    """관측값 표의 마지막 행 번호. 관측값은 추가만 되므로 이 값이 바뀌면 새 값이 들어온 것이다(화면 묶음 캐시 갱신 기준)."""
+    return _last_row(db, "SELECT MAX(rowid) FROM observations")
+
+
+def version_stamp(db: str | Path) -> Optional[int]:
+    """모형 버전 표의 마지막 행 번호. 승격·롤백은 행을 덧붙이므로 이 값이 바뀌면 운영 설정이 바뀐 것이다.
+    화면 묶음 캐시가 옛 설정의 기준선을 계속 보여 주지 않게 캐시 키에 넣는다. 표가 아직 없으면 None."""
+    return _last_row(db, "SELECT MAX(id) FROM model_versions")
+
+
+TOOLSYNC_ENV = "MACRO_TOOLSYNC"      # "1" 일 때만 일일 실행 뒤에 지원 도구 동기화를 돈다
+
+
+def toolsync_enabled() -> bool:
+    """지원 도구 동기화를 일일 실행에 붙일지. 도구 클라이언트와 자격증명이 있는 환경에서만 MACRO_TOOLSYNC=1 로 켠다.
+    운영 서버에는 클라이언트가 없어, 켜 두면 도구 6개가 날마다 failed 로 남아 실제 장애와 구분할 수 없다."""
+    return os.getenv(TOOLSYNC_ENV, "").strip() == "1"
+
+
+def after_run(db: str | Path, today: str) -> dict[str, Any]:
+    """예측 뒤에 붙는 두 작업: 자기개선 주기(채점 → 예측 기록 → 승격 판정)와 지원 도구 동기화.
+
+    어느 쪽이 실패해도 예외를 올리지 않는다(예측 응답은 그대로 나간다). 실패 사유는 예외 종류만 로그에 남기고,
+    요약(건수·도구 이름)을 돌려준다. 승격된 계수·설정은 다음 예측부터 쓰인다.
+    도구 동기화는 MACRO_TOOLSYNC=1 일 때만 돈다. 꺼져 있으면 부르지 않고 {"enabled": False} 를 싣는다."""
+    log = logging.getLogger(__name__)
+    out: dict[str, Any] = {"learning": None, "toolsync": None}
+    try:
+        res = learning.cycle(db, today)
+        out["learning"] = {"skipped": bool(res.get("skipped")), "recorded": res["recorded"], "scored": res["scored"],
+                           "promoted": [d["model"] for d in res["detail"]["decisions"] if d["action"] == "promote"],
+                           "rolledBack": [d["model"] for d in res["detail"]["decisions"] if d["action"] == "rollback"],
+                           "errors": res["detail"]["errors"]}
+        if res["detail"]["errors"]:
+            log.warning("학습 주기 일부 실패: %s", ", ".join(res["detail"]["errors"])[:300])
+    except Exception as e:
+        out["learning"] = {"error": type(e).__name__}
+        log.warning("학습 주기 실패(%s)", type(e).__name__)
+    if not toolsync_enabled():
+        out["toolsync"] = {"enabled": False}
+        return out
+    try:
+        res = toolsync.run(db, today=today)
+        out["toolsync"] = {k: list(res.get(k) or []) for k in ("ok", "skipped", "failed")}
+        if res.get("failed"):
+            log.warning("도구 동기화 실패 도구: %s", ", ".join(res["failed"]))
+    except Exception as e:
+        out["toolsync"] = {"error": type(e).__name__}
+        log.warning("도구 동기화 실패(%s)", type(e).__name__)
+    return out
 
 
 def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Optional[str], today: str) -> bool:
@@ -458,7 +541,8 @@ def write_diagnosis(db: str | Path, record: dict[str, Any], llm: Any, model: Opt
 
 
 def _default_runner() -> dict[str, Any]:
-    """수집 -> 회의 일정 갱신 -> 예측. LLM 이 없으면 규칙 기반 신호로 돈다."""
+    """수집 -> 회의 일정 갱신 -> 예측 -> 정책 진단 -> 자기개선 주기 -> (MACRO_TOOLSYNC=1 일 때만) 지원 도구 동기화.
+    LLM 이 없으면 규칙 기반 신호로 돈다."""
     from . import collect
     from .llm import make_llm
     db = Path(os.getenv("MACRO_DB_PATH") or ROOT / "data" / "macro.sqlite3")
@@ -478,8 +562,8 @@ def _default_runner() -> dict[str, Any]:
     diag_llm, diag_model, _ = make_llm(None)                            # 진단용: 같은 모델, 더 긴 제한 시간
     if diag_llm is not None and hasattr(diag_llm, "timeout"):
         diag_llm.timeout = DIAGNOSIS_TIMEOUT
-    write_diagnosis(db, out["record"], diag_llm, diag_model, today.isoformat())   # 진단이 실패해도 예측 결과는 그대로 준다
-    return out
+    diagnosed = write_diagnosis(db, out["record"], diag_llm, diag_model, today.isoformat())   # 진단이 실패해도 예측 결과는 그대로 준다
+    return {**out, "after": {"diagnosis": diagnosed, **after_run(db, today.isoformat())}}      # 학습 주기·도구 동기화도 마찬가지다
 
 
 def _spawn_thread(work: Callable[[], None]) -> None:

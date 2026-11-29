@@ -119,6 +119,8 @@ def test_dashboard_matches_screen_contract(db):
     assert [a["id"] for a in d["agents"]] == ["inflation", "growth", "labor", "financial", "global", "centralbank"]
     assert abs(sum(a["weight"] for a in d["agents"]) - 1) < 1e-9
     cpi = next(i for i in d["agents"][0]["indicators"] if i["id"] == "KR_CPI")
+    assert cpi["source"] == "한국은행 ECOS"                    # 지표마다 출처 기관 이름을 싣는다(기록의 입력 요약에서 읽는다)
+    assert all("source" in i and "source_url" not in i for a in d["agents"] for i in a["indicators"])
     assert cpi["series"] and cpi["details"]
     assert d["backtest"] is None and len(d["disclaimers"]) == 5
 
@@ -234,3 +236,165 @@ def test_export_without_forecast_writes_nothing(tmp_path):
     assert export.build(tmp_path / "empty.sqlite3") is None
     assert export.main(["--out", str(tmp_path / "x.json"), "--db", str(tmp_path / "empty.sqlite3")]) == 2
     assert not (tmp_path / "x.json").exists()
+
+
+# ── 화면 묶음의 새 키(직업군·기준선·전파 경로·시나리오·자기개선)와 일일 실행 뒤 작업
+def test_real_bundle_carries_new_keys_and_learning_summary(tmp_path):
+    path = tmp_path / "r.sqlite3"
+    seed(path)
+    ObservationStore(path).add({"indicator": "KR_INDLOAN_F", "period": "2026Q2", "vintage": "2026-09-01", "value": 100400.0,
+                                "unit": "십억원", "source": "ecos", "retrieved_at": "t"})
+    pipeline.run(path, now=NOW)
+    c = client(path)
+    real = c.get("/v1/dashboard/KR").json()["real"]
+    assert set(real) == {"world", "markets", "household", "stress", "sectors", "targets", "transmission", "scenarios",
+                         "diagnosis", "learning"}
+    assert real["learning"] is None and real["transmission"] is None            # 주기 기록 없음, 기준금리 변경 이력 없음
+    assert real["scenarios"]["currentRate"]["value"] == 3.0 and [s["id"] for s in real["scenarios"]["scenarios"]] == \
+        ["BASE", "HAWKISH", "DOVISH", "CRISIS"]
+    assert real["sectors"]["baseRate"]["value"] == 3.0 and len(real["sectors"]["groups"]) == 10
+    assert api.learning.cycle(path, TODAY, bok_rows=[])["skipped"] is False
+    learn = c.get("/v1/dashboard/KR").json()["real"]["learning"]                 # 캐시 밖이라 재시작 없이 바로 보인다
+    assert learn["cycles"] == 1 and learn["lastCycle"]["date"] == TODAY and learn["models"][0]["key"] == api.learning.BOK_KEY
+
+
+def test_real_bundle_survives_broken_learning_summary(tmp_path, monkeypatch):
+    path = tmp_path / "b.sqlite3"
+    seed(path)
+    pipeline.run(path, now=NOW)
+
+    def boom(db, as_of):
+        raise KeyError("detail")
+
+    monkeypatch.setattr(api.learning, "build_learning", boom)
+    monkeypatch.setattr(api.learning, "active_configs", lambda db: (_ for _ in ()).throw(ValueError("bad")))
+    real = client(path).get("/v1/dashboard/KR").json()["real"]
+    assert real["learning"] is None and real["world"] is not None and real["scenarios"] is not None
+
+
+def test_real_cache_is_rebuilt_when_new_observations_arrive(tmp_path, monkeypatch):
+    path = tmp_path / "c.sqlite3"
+    seed(path)
+    pipeline.run(path, now=NOW)
+    calls, build = [], api.build_real
+    monkeypatch.setattr(api, "build_real", lambda db, today: calls.append(1) or build(db, today))
+    c = client(path)
+    c.get("/v1/dashboard/KR"), c.get("/v1/dashboard/KR")
+    assert len(calls) == 1                                                       # 새 관측값이 없으면 다시 만들지 않는다
+    stamp = api.observation_stamp(path)
+    ObservationStore(path).add({"indicator": "KR_BASE_RATE", "period": TODAY, "vintage": TODAY, "value": 3.25,
+                                "source": "ecos", "retrieved_at": "t"})
+    assert api.observation_stamp(path) == stamp + 1
+    body = c.get("/v1/dashboard/KR").json()
+    assert len(calls) == 2 and body["real"]["scenarios"]["currentRate"]["value"] == 3.25
+    assert api.observation_stamp(tmp_path / "none" / "x.sqlite3") is None        # 없는 DB 는 None(파일을 만들지 않는다)
+    assert api.version_stamp(tmp_path / "none" / "x.sqlite3") is None and not (tmp_path / "none").exists()
+
+
+def test_real_cache_is_rebuilt_when_the_operating_config_changes(tmp_path):
+    """기준선 설정이 승격·롤백되면 새 관측값이 없어도 real.targets 를 다시 만든다(real.learning 과 어긋나지 않게)."""
+    import sqlite3
+    from contextlib import closing
+    path = tmp_path / "v.sqlite3"
+    seed(path)
+    d0 = date.fromisoformat(TODAY) - timedelta(days=1299)
+    wave = [1300 + 60 * ((i % 240) / 120 - 1 if i % 240 < 120 else 1 - (i % 240 - 120) / 120) for i in range(1300)]
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executemany("INSERT INTO observations (indicator, period, vintage, value, unit, retrieved_at, source) "
+                         "VALUES ('USDKRW', ?, ?, ?, '원', 't', 'ecos')",
+                         [((d0 + timedelta(days=i)).isoformat(), (d0 + timedelta(days=i)).isoformat(), v) for i, v in enumerate(wave)])
+    pipeline.run(path, now=NOW)
+    assert api.version_stamp(path) is None                                       # 학습 표가 아직 없다
+    c = client(path)
+
+    def usd():
+        return next(t for t in c.get("/v1/dashboard/KR").json()["real"]["targets"]["targets"] if t["id"] == "USDKRW")
+
+    first = usd()
+    assert first["version"] == "baseline:USDKRW@w1825" and first["selection"] is None
+    store = api.learning.LearningStore(path)
+    store.add_version("BASELINE:USDKRW", "baseline:USDKRW@w730", "promoted", {"window": 730, "cond": "none"}, TODAY, "시험 승격")
+    assert api.version_stamp(path) == 1
+    second = usd()                                                               # 같은 프로세스의 다음 응답에 바로 반영된다
+    assert second["version"] == "baseline:USDKRW@w730" and second["selection"]["selectedOn"] == TODAY
+    store.add_version("BASELINE:USDKRW", "baseline:USDKRW@w1825", "rollback", {"window": 1825, "cond": "none"}, TODAY, "시험 롤백")
+    third = usd()
+    assert third["version"] == "baseline:USDKRW@w1825" and third["selection"] is None and api.version_stamp(path) == 2
+
+
+def test_after_run_reports_and_never_raises(tmp_path, monkeypatch, caplog):
+    calls = []
+    monkeypatch.setattr(api.learning, "cycle", lambda db, today: calls.append(("learning", today)) or {
+        "skipped": False, "recorded": 20, "scored": 3,
+        "detail": {"decisions": [{"model": "BASELINE:USDKRW", "action": "promote"}, {"model": "BOK_ORD_LOGIT", "action": "hold"}],
+                   "errors": []}})
+    monkeypatch.setattr(api.toolsync, "run", lambda db, today=None: calls.append(("toolsync", today)) or {
+        "ok": ["grafana"], "skipped": ["elastic"], "failed": ["n8n"], "tools": {"n8n": {"error": "secret-detail"}}})
+    monkeypatch.delenv("MACRO_TOOLSYNC", raising=False)
+    with caplog.at_level("WARNING"):
+        off = api.after_run(tmp_path / "x.sqlite3", TODAY)
+    assert calls == [("learning", TODAY)] and off["toolsync"] == {"enabled": False}      # 켜지 않으면 도구를 부르지 않는다
+    assert off["learning"]["recorded"] == 20 and "도구 동기화" not in caplog.text
+    for value in ("0", "true", ""):                                              # "1" 만 켠 것으로 본다
+        monkeypatch.setenv("MACRO_TOOLSYNC", value)
+        assert api.toolsync_enabled() is False and api.after_run(tmp_path / "x.sqlite3", TODAY)["toolsync"] == {"enabled": False}
+    calls.clear()
+    caplog.clear()
+    monkeypatch.setenv("MACRO_TOOLSYNC", "1")
+    assert api.toolsync_enabled() is True
+    with caplog.at_level("WARNING"):
+        out = api.after_run(tmp_path / "x.sqlite3", TODAY)
+    assert calls == [("learning", TODAY), ("toolsync", TODAY)]                   # 학습 주기 다음에 도구 동기화
+    assert out == {"learning": {"skipped": False, "recorded": 20, "scored": 3, "promoted": ["BASELINE:USDKRW"], "rolledBack": [],
+                                "errors": []},
+                   "toolsync": {"ok": ["grafana"], "skipped": ["elastic"], "failed": ["n8n"]}}
+    assert "도구 동기화 실패 도구: n8n" in caplog.text and "secret-detail" not in caplog.text
+
+    def boom(*a, **k):
+        raise RuntimeError("token=abc C:/secret/path")
+
+    caplog.clear()
+    monkeypatch.setattr(api.learning, "cycle", boom)
+    monkeypatch.setattr(api.toolsync, "run", boom)
+    with caplog.at_level("WARNING"):
+        out = api.after_run(tmp_path / "x.sqlite3", TODAY)
+    assert out == {"learning": {"error": "RuntimeError"}, "toolsync": {"error": "RuntimeError"}}
+    assert "학습 주기 실패(RuntimeError)" in caplog.text and "도구 동기화 실패(RuntimeError)" in caplog.text
+    assert "secret" not in caplog.text and "token" not in caplog.text
+
+
+def test_default_runner_runs_learning_and_toolsync_after_forecast(db, monkeypatch):
+    import sqlite3
+    from macro import collect, llm
+    order = []
+    rec = pipeline.latest_records(db, limit=1)[0]
+    monkeypatch.setenv("MACRO_DB_PATH", str(db))
+    monkeypatch.setattr(collect, "run", lambda store, **kw: order.append("collect") or [])
+    monkeypatch.setattr(api.meetings, "sync", lambda *a, **k: order.append("meetings"))
+    monkeypatch.setattr(api.newsfeed, "sync", lambda *a, **k: order.append("news"))
+    monkeypatch.setattr(api.policyfeed, "sync", lambda *a, **k: order.append("policy"))
+    monkeypatch.setattr(llm, "make_llm", lambda model: (None, None, None))
+    monkeypatch.setattr(api.pipeline, "run", lambda path, **kw: order.append("forecast") or {"record": rec, "alerts": [], "stored": False,
+                                                                                            "frozen_path": None})
+
+    def cycle(path, today):
+        order.append("learning")
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(api.learning, "cycle", cycle)
+    monkeypatch.setattr(api.toolsync, "run", lambda path, today=None: order.append("toolsync") or {"ok": [], "skipped": ["elastic"],
+                                                                                                    "failed": ["grafana"]})
+    monkeypatch.delenv("MACRO_TOOLSYNC", raising=False)                          # 기본값: 도구 동기화는 돌지 않는다
+    assert api._default_runner()["after"]["toolsync"] == {"enabled": False}
+    assert order == ["collect", "meetings", "news", "policy", "forecast", "learning"]
+    order.clear()
+    monkeypatch.setenv("MACRO_TOOLSYNC", "1")
+    out = api._default_runner()
+    assert order == ["collect", "meetings", "news", "policy", "forecast", "learning", "toolsync"]
+    assert out["record"] == rec and out["stored"] is False                       # 뒤 작업이 실패해도 예측 결과는 그대로다
+    assert out["after"] == {"diagnosis": False, "learning": {"error": "OperationalError"},
+                            "toolsync": {"ok": [], "skipped": ["elastic"], "failed": ["grafana"]}}
+    c = client(db, webhook_secret="k", runner=lambda: out)
+    assert c.post("/v1/hooks/run", headers={"X-Macro-Secret": "k"}).json()["after"] == out["after"]      # 일일 로그에 요약이 남는다
+    plain = client(db, webhook_secret="k", runner=lambda: {k: v for k, v in out.items() if k != "after"})
+    assert "after" not in plain.post("/v1/hooks/run", headers={"X-Macro-Secret": "k"}).json()

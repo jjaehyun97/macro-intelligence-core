@@ -84,8 +84,15 @@ def _series(obs: ObservationStore, indicator: str, as_of: str, n: int = 12) -> l
     return [r["value"] for r in rows[-n:]]
 
 
+def _source_name(meta: Optional[Mapping[str, Any]]) -> str:
+    """예측 기록의 입력 요약(inputs.inputs[지표])에 적힌 출처를 기관 이름으로. 모르면 빈 문자열."""
+    from .realviews import SOURCE_NAMES          # realviews 쪽 묶음이 이 모듈을 불러오므로 함수 안에서 가져온다
+    return SOURCE_NAMES.get(str((meta or {}).get("source") or "").split(":")[0], "")
+
+
 def agent_cards(record: Mapping[str, Any], obs: Optional[ObservationStore] = None) -> list[dict[str, Any]]:
     feats = record["inputs"]["features"]
+    used = record["inputs"].get("inputs") or {}          # 지표별 입력 요약(기준 시점·출처). 봉인된 기록을 읽기만 한다
     cards = []
     for sig in record["agent_signals"]:
         a = sig["agent"]
@@ -93,7 +100,8 @@ def agent_cards(record: Mapping[str, Any], obs: Optional[ObservationStore] = Non
         for f in feats.get(a, []):
             base, _, kind = f["id"].partition(".")
             item = by_base.setdefault(base, {"id": base, "name": f["label"], "value": _fmt(f["value"], f["unit"]),
-                                             "change": "", "as_of": f["as_of"], "details": []})
+                                             "change": "", "as_of": f["as_of"], "source": _source_name(used.get(base)),
+                                             "details": []})
             item["details"].append({"id": f["id"], "label": f["label"], "value": f["value"], "unit": f["unit"]})
             if kind.startswith("z_"):
                 item["zscore"] = f["value"]

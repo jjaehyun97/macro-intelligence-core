@@ -100,3 +100,26 @@ def test_current_params_falls_back_to_prior(tmp_path):
     assert p == {"theta_cut": -1.5, "theta_hold": 2.5, "beta": 5.0, "temperature": 1.2, "model_version": "ord_logit@loo-n40"}
     probs = f.ordinal_probs(0.2, p["theta_cut"], p["theta_hold"], p["beta"], p["temperature"])
     assert abs(sum(probs.values()) - 1) < 1e-9
+
+
+def test_current_params_prefers_registered_version_only_when_db_is_given(tmp_path, monkeypatch):
+    from macro import forecast as f
+    from macro import learning
+    db = tmp_path / "learn.sqlite3"
+    file_params = f.current_params()
+    assert f.current_params(db_path=db) == file_params and not db.exists()       # 등록된 버전이 없으면 기존 동작, 파일도 만들지 않는다
+    store = learning.LearningStore(db)
+    assert f.current_params(db_path=db) == file_params                           # 표만 있고 버전이 없어도 같다
+    new = {"theta_cut": -1.25, "theta_hold": 2.75, "beta": 5.5, "temperature": 1.1}
+    store.add_version(learning.BOK_KEY, "ord_logit@learn-n51-20270401", "promoted", {**new, "trained_through": "2027-02-25"},
+                      "2027-04-01", "표본 외 RPS 개선")
+    assert f.current_params(db_path=db) == {**new, "model_version": "ord_logit@learn-n51-20270401"}
+    assert f.current_params() == file_params                                     # db_path 를 주지 않은 호출은 그대로다
+    good = tmp_path / "good.json"
+    good.write_text('{"theta_cut": -1, "theta_hold": 1, "beta": 2, "temperature": 1, "model_version": "file@v"}', encoding="utf-8")
+    assert f.current_params(good, db_path=db)["model_version"] == "file@v"       # path 를 준 호출은 파일만 읽는다
+    store.add_version(learning.BOK_KEY, "broken", "promoted", {"theta_cut": 3, "theta_hold": 1, "beta": 1, "temperature": 1},
+                      "2027-04-02", "x")
+    assert f.current_params(db_path=db) == file_params                           # 깨진 버전은 쓰지 않는다
+    monkeypatch.setattr(learning, "active_params", lambda db=None: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert f.current_params(db_path=db) == file_params                           # 읽다 실패해도 예측은 파일 계수로 계속한다

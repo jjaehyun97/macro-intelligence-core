@@ -148,7 +148,8 @@ def test_household_and_stress_from_store():
     assert [r["id"] for r in s["domestic"]] == ["KR_RETAIL"] and s["domestic"][0]["weight"] == 1.0    # 남은 지표로 가중치 재배분
     assert s["domestic"][0]["badWhen"] == "low" and s["domestic"][0]["z"] < 0 and s["global"][0]["id"] == "WTI"
     assert rv.household(Obs({}), "2026-11-29") is None and rv.stress(Obs({}), "2026-11-29") is None
-    assert rv.build(Obs({}), "2026-11-29") == {"world": None, "markets": None, "household": None, "stress": None}
+    assert rv.build(Obs({}), "2026-11-29") == {"world": None, "markets": None, "household": None, "stress": None,
+                                               "sectors": None, "targets": None, "transmission": None, "scenarios": None}
 
 
 def test_get_as_of_date_is_passed_through():
@@ -163,3 +164,54 @@ def test_get_as_of_date_is_passed_through():
     assert set(seen) == {"2026-11-29"}
     with pytest.raises(ValueError):
         rv.decisions(rows(daily("2026-01-01", [3.0] * 5)), ["not-a-date"])
+
+
+# ── 묶음 합치기(sectors·baselines 연결)
+def _wide_obs():
+    rate = daily("2024-01-01", [3.5] * 300 + [3.25] * 300)                  # 2025-02 무렵 한 번 인하
+    usd = daily("2024-01-01", [1300.0 + (i % 40) * 3 for i in range(600)])
+    return Obs({"KR_BASE_RATE": rate, "USDKRW": usd, "KR_KTB3Y": daily("2024-01-01", [3.0 + (i % 30) * 0.01 for i in range(600)]),
+                "KR_INDLOAN_F": [("2025Q2", 100000.0), ("2026Q2", 100400.0)]}, unit="십억원")
+
+
+def test_build_merges_sectors_and_baselines_into_one_bundle():
+    import json
+    out = rv.build(_wide_obs(), "2026-11-29", ["2025-02-25"])
+    assert list(out) == ["world", "markets", "household", "stress", "sectors", "targets", "transmission", "scenarios"]
+    assert [g["id"] for g in out["sectors"]["groups"]][:3] == ["bank", "securities", "construction"] and len(out["sectors"]["groups"]) == 10
+    loan = next(f for f in out["sectors"]["groups"][2]["facts"] if f["id"] == "KR_INDLOAN_F")
+    assert (loan["value"], loan["unit"], loan["period"]) == (100.4, "조원", "2026Q2")
+    usd = next(t for t in out["targets"]["targets"] if t["id"] == "USDKRW")
+    assert usd["isBaseline"] is True and usd["confidence"] is None and sum(usd["horizons"]["1M"].values()) == 100
+    assert out["transmission"]["lastChange"]["label"] == "cut" and out["transmission"]["lastChange"]["bp"] == -25
+    assert out["scenarios"]["currentRate"]["value"] == 3.25 and len(out["scenarios"]["scenarios"][0]["ratePath"]) == 13
+    assert "SECRETKEY" not in json.dumps(out, ensure_ascii=False, allow_nan=False)      # source_url 은 내보내지 않는다
+
+
+def test_build_passes_baseline_configs_through(monkeypatch):
+    from macro import baselines
+    seen = []
+    monkeypatch.setattr(baselines, "build_targets",
+                        lambda obs, as_of, configs=None, selections=None: seen.append((configs, selections)) or {"ok": True})
+    cfg = {"USDKRW": {"window": 730, "cond": "none"}}
+    sel = {"USDKRW": {"selectedOn": "2026-11-01", "status": "promoted"}}
+    assert rv.build(Obs({}), "2026-11-29", configs=cfg)["targets"] == {"ok": True} and seen == [(cfg, None)]
+    rv.build(Obs({}), "2026-11-29", configs=cfg, selections=sel)             # 점수로 고른 설정의 선택 정보도 그대로 넘긴다
+    assert seen[-1] == (cfg, sel)
+    assert rv.build(Obs({}), "2026-11-29")["targets"] == {"ok": True} and seen[-1] == (None, None)
+
+
+@pytest.mark.parametrize("key", ["sectors", "targets", "transmission", "scenarios"])
+def test_build_keeps_other_parts_when_one_new_part_fails(monkeypatch, caplog, key):
+    from macro import baselines, sectors
+
+    def boom(*a, **k):
+        raise RuntimeError("token=abc C:/secret/path")
+
+    module, name = {"sectors": (sectors, "build"), "targets": (baselines, "build_targets"),
+                    "transmission": (baselines, "build_transmission"), "scenarios": (baselines, "build_scenarios")}[key]
+    monkeypatch.setattr(module, name, boom)
+    with caplog.at_level("WARNING"):
+        out = rv.build(_wide_obs(), "2026-11-29", ["2025-02-25"])
+    assert out[key] is None and all(out[k] is not None for k in ("markets", "sectors", "targets", "transmission", "scenarios") if k != key)
+    assert f"{key} 실패(RuntimeError)" in caplog.text and "secret" not in caplog.text and "token" not in caplog.text

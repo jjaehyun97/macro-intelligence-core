@@ -157,7 +157,9 @@ def run(db_path: str | Path, *, now: Optional[datetime] = None, llm: Optional[LL
     now = now or datetime.now(timezone.utc)
     as_of = now.astimezone(KST).date().isoformat()
     obs, docs = ObservationStore(db_path), meetings.DocStore(db_path)
-    record = build_record(obs, docs, as_of=as_of, now=now, llm=llm, llm_model=llm_model, k=k, workers=workers)
+    # 계수는 자기개선 루프가 등록한 운영 버전을 먼저 쓴다(없으면 파일 → 사전값. forecast.current_params)
+    record = build_record(obs, docs, as_of=as_of, now=now, llm=llm, llm_model=llm_model, k=k, workers=workers,
+                          params=forecast.current_params(db_path=db_path))
     previous = latest_records(db_path, limit=1, before=as_of)
     try:
         freeze.SnapshotStore(db_path).append(record)
